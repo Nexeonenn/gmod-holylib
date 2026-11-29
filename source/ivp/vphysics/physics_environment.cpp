@@ -927,7 +927,7 @@ public:
 		return IVP_TRUE;
 	}
 	// return number of additional checks to do this psi
-    virtual int max_collision_checks_exceeded( int totalChecks )
+    int max_collision_checks_exceeded( int totalChecks ) override
 	{
 		DebugPrint();
 		if ( m_pSolver )
@@ -944,9 +944,12 @@ public:
 			return;
 		IVP_Anomaly_Manager::max_velocity_exceeded(al, pCore, velocity_in_out);
 	}
-	IVP_BOOL max_contacts_exceeded_check_freezing( IVP_Core **pCoreList, int coreCount )
+	IVP_BOOL max_contacts_exceeded_check_freezing( IVP_Core **pCoreList, int coreCount ) override
 	{
 		DebugPrint();
+		if ( !m_pSolver )
+			return IVP_Anomaly_Manager::max_contacts_exceeded_check_freezing( pCoreList, coreCount );
+
 		CUtlVector<IPhysicsObject *> list;
 		list.EnsureCapacity(coreCount);
 		for ( int i = 0; i < coreCount; i++ )
@@ -1167,7 +1170,7 @@ CPhysicsEnvironment::CPhysicsEnvironment( void )
 
 	// UNDONE: Revisit brush/terrain/object shrinking and tune this number to something larger
 	// UNDONE: Expose this to callers, also via physcollision
-	m_pPhysEnv->set_global_collision_tolerance( ConvertDistanceToIVP( g_PhysicsUnits.globalCollisionTolerance - 1e-4f ) );	// just under 1/4 inch tolerance
+	m_pPhysEnv->set_global_collision_tolerance( ConvertDistanceToIVP( g_PhysicsUnits.globalCollisionTolerance - 1e-4f ), 9.81f );	// just under 1/4 inch tolerance
 	m_pSleepEvents = new CSleepObjects;
 
 	m_pDeleteQueue = new CDeleteQueue;
@@ -2115,89 +2118,6 @@ void CPhysicsEnvironment::EnableConstraintNotify( bool bEnable )
 	DebugPrint();
 	m_enableConstraintNotify = bEnable;
 }
-
-#if PLATFORM_64BITS
-void CPhysicsEnvironment::PreSave(const physpresaverestoreparams_t& params)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::PostSave()
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::SetAlternateGravity(const Vector& gravityVector)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::GetAlternateGravity(Vector* pGravityVector) const
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-float CPhysicsEnvironment::GetDeltaFrameTime(int maxTicks) const
-{
-	DebugPrint();
-	Error("not implemented!\n");
-	return 0.0f;
-}
-
-void CPhysicsEnvironment::ForceObjectsToSleep(IPhysicsObject** pList, int listCount)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::SetPredicted(bool bPredicted)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-bool CPhysicsEnvironment::IsPredicted(void)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-	return false;
-}
-
-void CPhysicsEnvironment::SetPredictionCommandNum(int iCommandNum)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-int CPhysicsEnvironment::GetPredictionCommandNum(void)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-	return 0;
-}
-
-void CPhysicsEnvironment::DoneReferencingPreviousCommands(int iCommandNum)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::RestorePredictedSimulation(void)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-
-void CPhysicsEnvironment::DestroyCollideOnDeadObjectFlush(CPhysCollide*)
-{
-	DebugPrint();
-	Error("not implemented!\n");
-}
-#endif
 
 IPhysicsEnvironment *CreatePhysicsEnvironment( void )
 {

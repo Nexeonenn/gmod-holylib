@@ -279,7 +279,7 @@ public:
 		m_pPreparedResponses.erase(it);
 	}
 
-	inline std::string GetAddressFromRequest(httplib::Request pRequest)
+	inline std::string GetAddressFromRequest(const httplib::Request& pRequest)
 	{
 		auto it = m_pAllowedProxies.find(pRequest.remote_addr);
 		if (it != m_pAllowedProxies.end())
@@ -678,7 +678,7 @@ void CallFunc(GarrysMod::Lua::ILuaInterface* pLua, int callbackFunction, HttpReq
 
 	Push_HttpRequest(pLua, request);
 
-	Util::func_lua_call(pLua->GetState(), 1, 1);
+	Lua::Call(pLua->GetState(), 1, 1);
 	if (!pLua->IsType(-1, GarrysMod::Lua::Type::Bool) || pLua->GetBool(-1))
 		request->MarkHandled();
 
@@ -1155,13 +1155,10 @@ LUA_FUNCTION_STATIC(HttpServer_AddPreparedResponse)
 	LUA->Push(5);
 	LUA->PushNil();
 	while (LUA->Next(-2)) {
-		LUA->Push(-2);
+		if (LUA->IsType(-2, GarrysMod::Lua::Type::String) && LUA->IsType(-1, GarrysMod::Lua::Type::String))
+			pResponse->m_pRequiredHeaders[LUA->GetString(-2)] = LUA->GetString(-1);
 
-		const char* key = LUA->GetString(-1);
-		const char* value = LUA->GetString(-2);
-		pResponse->m_pRequiredHeaders[key] = value;
-
-		LUA->Pop(2);
+		LUA->Pop(1);
 	}
 	LUA->Pop(1);
 
@@ -1210,6 +1207,7 @@ LUA_FUNCTION_STATIC(httpserver_Destroy)
 	if (pServer->GetServer().is_running())
 		pServer->Stop();
 
+	GetHttpServerLuaData(LUA)->pServers.erase(pServer);
 	Delete_HttpServer(LUA, pServer);
 	delete pServer;
 
@@ -1233,20 +1231,17 @@ LUA_FUNCTION_STATIC(httpserver_GetAll)
 LUA_FUNCTION_STATIC(httpserver_FindByName)
 {
 	std::string strName = LUA->CheckString(1);
-	bool bPushed = false;
 	LuaHttpServerModuleData* pLuaData = GetHttpServerLuaData(LUA);
 	for (auto& server : pLuaData->pServers)
 	{
 		if (server->GetName() == strName)
 		{
 			Push_HttpServer(LUA, server);
-			bPushed = true;
+			return 1;
 		}
 	}
 
-	if (!bPushed)
-		LUA->PushNil();
-
+	LUA->PushNil();
 	return 1;
 }
 

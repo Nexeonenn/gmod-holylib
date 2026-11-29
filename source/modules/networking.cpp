@@ -39,7 +39,7 @@ public:
 	void ServerActivate(edict_t* pEdictList, int edictCount, int clientMax) override;
 	void LevelShutdown() override;
 	const char* Name() override { return "networking"; };
-	int Compatibility() override { return LINUX32 | LINUX64;  }; // ToDo: Fix CBaseClient offset being broken on 64x causing the access to CGameClient::m_pCurrentFrame to return a invalid pointer
+	int Compatibility() override { return LINUX32 | LINUX64; };
 };
 
 /*
@@ -195,16 +195,13 @@ static void CleanupSetPreventTransmit(const CBaseEntity* ent)
 		return;
 
 	const int entIndex = pEdict->m_EdictIndex;
-	if (!ent->IsPlayer())
+	for (int i=0; i<MAX_PLAYERS; ++i)
 	{
-		for (int i=0; i<MAX_PLAYERS; ++i)
-		{
-			g_pShouldPrevent[i].Clear(entIndex);
-		}
-		return;
+		g_pShouldPrevent[i].Clear(entIndex);
 	}
 
-	g_pShouldPrevent[entIndex-1].ClearAll();
+	if (ent->IsPlayer())
+		g_pShouldPrevent[entIndex-1].ClearAll();
 }
 
 static Detouring::Hook detour_CBaseEntity_GMOD_SetShouldPreventTransmitToPlayer;
@@ -495,7 +492,7 @@ static inline const Vector& GetCollisionPropertyMaxs(const void* pCollisionProp)
 static ConVar networking_bind_gmodhands_to_player("holylib_networking_bind_gmodhands_to_player", "1", 0, "If enabled, the GMOD Hands / Player:SetHands entity will be bound to the player and only networked if the player is networked");
 static ConVar networking_bind_viewmodels_to_player("holylib_networking_bind_viewmodels_to_player", "1", 0, "If enabled, the viewmodels will be bound to the player and only networked if the player is networked");
 static ConVar networking_cachedump("holylib_networking_cachedump", "0", 0, "Debug. You wouldn't need this...");
-static ConVar networking_areasplit("holylib_networking_areasplit", "0", 0, "PVS entities are split into areas");
+static ConVar networking_areasplit("holylib_networking_areasplit", "1", 0, "PVS entities are split into areas");
 static ConVar networking_fastcharactertransmit("holylib_networking_fastcharactertransmit", "1", 0, "Experimental");
 struct EntityTransmitCache // Well.... Still kinda acts as a tick-based cache, though its a good foundation now.
 {
@@ -776,78 +773,46 @@ struct EntityTransmitCache // Well.... Still kinda acts as a tick-based cache, t
 	// Only called with areasplit enabled
 	void AddPVSEntity(CBaseEntity* pEntity)
 	{
-#if 0
-		int nArea = Util::engineserver->GetArea(pEntity->GetAbsOrigin());
-		if (nArea == 0)
-		{
-			// Pray that this fallback works
-			nArea = Util::engineserver->GetArea(pEntity->WorldSpaceCenter());
-		}
-#endif
-		const CCollisionProperty* pCollision = GetEntityCollisionProperty(pEntity);
-		if (!pCollision)
-		{
-			int nArea = Util::engineserver->GetArea(pEntity->GetAbsOrigin());
-			
-			if (nArea >= MAX_MAP_AREAS || nArea <= 0)
-			{
-				pPVSEntityList[++nPVSEdictCount] = pEntity;
-				return;
-			}
-
-			// We do -1 since nArea 0 is not actually an valid area
-			AreaCache& pArea = nAreaEntities[nArea-1];
-			if (pArea.nCount >= nMaxEntitiesPerArea)
-			{
-				pPVSEntityList[++nPVSEdictCount] = pEntity;
-				return;
-			}
-
-			pArea.pEntities[pArea.nCount++] = pEntity;
-			return;
-		}
-
-		const Vector& mins = GetCollisionPropertyMins( pCollision );
-		const Vector& maxs = GetCollisionPropertyMaxs( pCollision );
-
-		Vector vecResult;
-		pCollision->CollisionToWorldSpace( mins, &vecResult );
-		int minsArea = Util::engineserver->GetArea(vecResult);
-		bool bMinsValid = minsArea < MAX_MAP_AREAS && minsArea > 0; // Area 0 is also invalid, thats why > 0
-
-		pCollision->CollisionToWorldSpace( maxs, &vecResult );
-		int maxsArea = Util::engineserver->GetArea(vecResult);
-		bool bMaxsValid = maxsArea < MAX_MAP_AREAS && maxsArea > 0;
-
-		if (!bMinsValid && !bMaxsValid)
-		{
-			Vector obbCenter;
-			VectorLerp( mins, maxs, 0.5f, obbCenter );
-
-			// Test center, in case you have things like a vent door where the mins/maxs may be out of bounds but not the center
-			pCollision->CollisionToWorldSpace( obbCenter, &vecResult );
-			minsArea = Util::engineserver->GetArea(vecResult);
-			bMinsValid = minsArea < MAX_MAP_AREAS && minsArea > 0;
-		}
-
-		if (!bMinsValid && !bMaxsValid)
-		{
+		edict_t* pEdict = pEntity->edict();
+		if (!pEdict) // Server only... Should never happen
+		{ 
 			pPVSEntityList[++nPVSEdictCount] = pEntity;
 			return;
 		}
 
-		if (bMinsValid)
-		{
-			AddEntityToArea(minsArea, pEntity);
+		CCServerNetworkProperty* pNetProp = static_cast<CCServerNetworkProperty*>(pEdict->GetNetworkable());
+		if (!pNetProp)
+		{ // ?? We have null checks often...
+			pPVSEntityList[++nPVSEdictCount] = pEntity;
+			return;
 		}
 
-		// IMPORTANT: This entity stretches across to another area! Probably a door with an areaportal!
-		//            If it crosses more than two areas, GG. Not our problem
-		if (bMaxsValid && minsArea != maxsArea)
+		const int nArea = pNetProp->AreaNum(); // Triggers RecomputePVSInformation to stay up to date :3
+		const PVSInfo_t& pPVSInfo = pNetProp->m_PVSInfo;
+		bool bInAnyArea = false;
+		if (IsValidAreaSplitArea(nArea))
 		{
-			// We add them here too, an entity can be in two areas at once for our case
-			AddEntityToArea(maxsArea, pEntity);
+			AddEntityToArea(nArea, pEntity);
+			bInAnyArea = true;
 		}
+
+		for (int nExtra = 0; nExtra < pPVSInfo.m_nExtraAreaCount; ++nExtra)
+		{
+			const int nExtraArea = pPVSInfo.m_nExtraAreas[nExtra];
+			if (!IsValidAreaSplitArea(nExtraArea))
+				continue;
+
+			AddEntityToArea(nExtraArea, pEntity);
+			bInAnyArea = true;
+		}
+
+		if (!bInAnyArea)
+			pPVSEntityList[++nPVSEdictCount] = pEntity;
+	}
+
+	static inline bool IsValidAreaSplitArea(int nArea)
+	{
+		return nArea > 0 && nArea < MAX_MAP_AREAS;
 	}
 
 	inline void AddEntityToArea(int areaNum, CBaseEntity* pEntity)
@@ -1499,7 +1464,7 @@ bool New_CServerGameEnts_CheckTransmit(IServerGameEnts* gameents, CCheckTransmit
 			for (int iOtherClient = 0; iOtherClient<gpGlobals->maxClients; ++iOtherClient)
 			{
 				const PlayerTransmitTickCache& nOtherCache = g_pPlayerTransmitTickCache[iOtherClient];
-				if (nOtherCache.nAreaNum != clientArea)
+				if (nOtherCache.nAreaNum != clientArea + 1)
 					continue;
 
 				TransmitFastPathPlayer(pRecipientPlayer, clientIndex, pInfo, iOtherClient, nOtherCache);
@@ -1512,7 +1477,7 @@ bool New_CServerGameEnts_CheckTransmit(IServerGameEnts* gameents, CCheckTransmit
 	g_nEntityTransmitCache.pNeverTransmitBits.Or(g_pDontTransmitCache, &g_pDontTransmitCache);
 
 	const int clientEntIndex = pInfo->m_pClientEnt->m_EdictIndex;
-	static CBitVec<MAX_EDICTS> pClientCache; // Temporary cache used when we are calculating the transmit to the current pRecipientPlayer
+	static CBitVec<MAX_EDICTS> pClientCache; // Temporary cache used when we are calculating the transmit to the current pRecipientPlayer (CopyTo will nuke it already)
 	const bool bForceTransmit = sv_force_transmit_ents->GetBool();
 	bool bWasTransmitToPlayer = false;
 	// pInfo->m_pTransmitEdict->Or(g_pGlobalTransmitTickCache.g_pAlwaysTransmitCacheBitVec, pInfo->m_pTransmitEdict);
@@ -1556,15 +1521,25 @@ bool New_CServerGameEnts_CheckTransmit(IServerGameEnts* gameents, CCheckTransmit
 
 	if (networking_areasplit.GetBool())
 	{
-		const int nClientArea = Util::engineserver->GetArea(clientPosition);
+		g_bSkipAreaCheckInPVS = true;
 		for (int nArea = 0; nArea<MAX_MAP_AREAS-1; ++nArea)
 		{
 			EntityTransmitCache::AreaCache& pArea = g_nEntityTransmitCache.nAreaEntities[nArea];
 			if (pArea.nCount == 0)
 				continue;
 
-			// +1 since we shifted everything by 1 to remove Area0 saving some KB
-			if (!Util::engineserver->CheckAreasConnected(nClientArea, nArea+1))
+			// A client can be sent multiple areas, though good thing the engine gives that information nicely already
+			// It's prepared inside CGameClient::SetupPackInfo
+			// Fun Fact: If more than 8 Areas are networked there is no bounds check -> corruption/crash
+			int nClientArea = 0;
+			for (; nClientArea<pInfo->m_AreasNetworked; ++nClientArea)
+			{
+				// +1 since we shifted everything by 1 to remove Area0 saving some KB
+				if (Util::engineserver->CheckAreasConnected(pInfo->m_Areas[nClientArea], nArea+1))
+					break;
+			}
+
+			if (nClientArea == pInfo->m_AreasNetworked)
 				continue;
 
 			for (int i=0; i<pArea.nCount; ++i)
@@ -1580,6 +1555,7 @@ bool New_CServerGameEnts_CheckTransmit(IServerGameEnts* gameents, CCheckTransmit
 				DoTransmitPVSCheck(pEdict, pEnt, bIsHLTV, pInfo, bForceTransmit, skyBoxArea, clientPosition, maxTransmitRange);
 			}
 		}
+		g_bSkipAreaCheckInPVS = false;
 	}
 
 	for (int i=0; i<=g_nEntityTransmitCache.nPVSEdictCount; ++i)
@@ -1643,7 +1619,7 @@ bool New_CServerGameEnts_CheckTransmit(IServerGameEnts* gameents, CCheckTransmit
 
 		pInfo->m_pTransmitEdict->CopyTo(&nTransmitCache.pClientBitVec);
 		CBitVec_AndNot(&nTransmitCache.pClientBitVec, &pClientCache);
-		nTransmitCache.nAreaNum = clientArea;
+		nTransmitCache.nAreaNum = clientArea + 1;
 	}
 	pInfo->m_pTransmitEdict->Or(g_pGlobalTransmitTickCache.g_bWasSeenByPlayer, &g_pGlobalTransmitTickCache.g_bWasSeenByPlayer);
 
@@ -1787,11 +1763,7 @@ void PackEntities_Normal(int clientCount, CGameClient **clients, CFrameSnapshot 
 	// Process work
 	if ( sv_parallel_packentities && sv_parallel_packentities->GetBool() )
 	{
-#if !defined(GMOD_X86_64)
 		ParallelProcess( "PackWork_t::Process", workItems, workItemCount, &PackWork_t::Process );
-#else
-		ParallelProcess( workItems, workItemCount, &PackWork_t::Process );
-#endif
 	}
 	else
 	{
@@ -1892,13 +1864,11 @@ void CNetworkingModule::InitDetour(bool bPreServer)
 		g_pShouldPrevent[i].ClearAll();
 
 	SourceSDK::FactoryLoader engine_loader("engine");
-#if !defined(GMOD_X86_64) // x86-64 does not have this function / ChangeFrameLists don't use virtual functions!
 	Detour::Create(
 		&detour_AllocChangeFrameList, "AllocChangeFrameList",
 		engine_loader.GetModule(), Symbols::AllocChangeFrameListSym,
 		(void*)hook_AllocChangeFrameList, m_pID
 	);
-#endif
 
 #if ARCHITECTURE_X86_64
 	if (!networking_enableunsafe64x.GetBool()) // It exists so that when I get to working on it, I can easily test it.
@@ -1957,7 +1927,8 @@ void CNetworkingModule::InitDetour(bool bPreServer)
 	);
 #endif
 
-	framesnapshotmanager = Detour::ResolveSymbol<CFrameSnapshotManager>(engine_loader, Symbols::g_FrameSnapshotManagerSym);
+	CFrameSnapshotManager** ppFrameSnapshotManager = Detour::ResolveSymbol<CFrameSnapshotManager*>(engine_loader, Symbols::g_FrameSnapshotManagerSym);
+	framesnapshotmanager = ppFrameSnapshotManager ? *ppFrameSnapshotManager : nullptr;
 	Detour::CheckValue("get class", "framesnapshotmanager", framesnapshotmanager != nullptr);
 
 #if defined(ARCHITECTURE_X86) && defined(SYSTEM_LINUX)
@@ -2133,14 +2104,14 @@ void CNetworkingModule::Shutdown()
 {
 	g_pReplaceCServerGameEnts_CheckTransmit = false;
 
+	if (Util::gameeventmanager)
+		Util::gameeventmanager->RemoveListener(&g_pNetworkGameEventListener);
+
 	if (!framesnapshotmanager) // If we failed, we failed
 	{
 		Msg(PROJECT_NAME ": Failed to find framesnapshotmanager. Unable to fully unload!\n");
 		return;
 	}
-
-	if (Util::gameeventmanager)
-		Util::gameeventmanager->RemoveListener(&g_pNetworkGameEventListener);
 
 	/*
 	 * The code below to unload also belongs to sigsegv

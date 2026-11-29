@@ -22,7 +22,7 @@ public:
 	void Shutdown() override;
 	void ClientDisconnect(edict_t* pClient) override;
 	const char* Name() override { return "soundscape"; };
-	int Compatibility() override { return LINUX32; };
+	int Compatibility() override { return LINUX32 | LINUX64; };
 	bool IsEnabledByDefault() override { return true; };
 };
 
@@ -223,7 +223,10 @@ static void hook_CEnvSoundscape_UpdateForPlayer(CBaseEntity* pSoundScape, ss_upd
 {
 	int nTick = gpGlobals->tickcount;
 	if (nTick != nLastUpdateTick)
+	{
+		nLastUpdateTick = nTick;
 		pHandledPlayers.ClearAll();
+	}
 
 	int iClient = update.pPlayer->edict()->m_EdictIndex-1;
 	

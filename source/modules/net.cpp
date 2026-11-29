@@ -14,7 +14,7 @@ public:
 	void LuaShutdown(GarrysMod::Lua::ILuaInterface* pLua) override;
 	void InitDetour(bool bPreServer) override;
 	const char* Name() override { return "net"; };
-	int Compatibility() override { return LINUX32; };
+	int Compatibility() override { return LINUX32 | LINUX64; };
 	bool IsEnabledByDefault() override { return false; }; // Still Experimental
 };
 
@@ -33,6 +33,9 @@ LUA_FUNCTION_STATIC(net_WriteSeek)
 	bf_write* pBF = *pWriteBF;
 	if (!pBF || !*bStarted)
 		LUA->ThrowError("Tried to use net.WriteSeek with no active net message!");
+
+	if (iPos > pBF->GetMaxNumBits() - 24)
+		LUA->ArgError(1, "Number is out of range of the net message buffer!");
 
 	pBF->SeekToBit(24 + iPos); // Why not working :<
 	return 0;

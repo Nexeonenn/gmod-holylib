@@ -24,9 +24,6 @@
 #define MAX_FRAGMENTS_BITS	5	// How many fragments we can send at once
 #define MAX_FRAGMENTS	(1 << MAX_FRAGMENTS_BITS) - 1  // Maximum number of fragments we can safely transmit. -1 as else we would go over MAX_FRAGMENTS_BITS
 
-#undef MAX_ROUTABLE_PAYLOAD
-#define MAX_ROUTABLE_PAYLOAD		(FRAGMENT_SIZE * FRAGMENT_SIZE)	// Matches x360 size(1260). Update: Won't match anymore
-
 // How fast to converge flow estimates
 #define FLOW_AVG ( 3.0F / 4.0F )
  // Don't compute more often than this
@@ -179,10 +176,9 @@ public:	// INetChannel interface
 	bool		SendFile(const char *filename, unsigned int transferID); // transmit a local file
 	void		SetChoked( void ); // choke a packet
 	int			SendDatagram(bf_write *data); // build and send datagram packet
-	unsigned int RequestFile(RequestFile_t, unsigned int) { return 0; }; // request remote file to upload, returns request ID
-	unsigned int RequestFile(const char *filename); // request remote file to upload, returns request ID
+	unsigned int RequestFile(RequestFile_t requestType, unsigned int requestValue); // request remote file to upload, returns request ID
 	void RequestFile_OLD(const char *filename, unsigned int transferID); // request remote file to upload, returns request ID
-	void		DenyFile(const char *filename, unsigned int transferID); // deny a file request
+	void		DenyFile(unsigned int transferID); // deny a file request
 	bool		Transmit(bool onlyReliable = false); // send data from buffers
 	
 	const netadr_t	&GetRemoteAddress( void ) const;

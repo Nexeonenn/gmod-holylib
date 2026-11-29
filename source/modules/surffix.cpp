@@ -14,7 +14,7 @@ public:
 	void Init(CreateInterfaceFn* appfn, CreateInterfaceFn* gamefn) override;
 	void InitDetour(bool bPreServer) override;
 	const char* Name() override { return "surffix"; };
-	int Compatibility() override { return LINUX32; };
+	int Compatibility() override { return LINUX32 | LINUX64 | WINDOWS64; };
 };
 
 static CSurfFixModule g_pSurfFixModule;
@@ -138,6 +138,9 @@ inline void HolyLib_UTIL_TraceRay(const Ray_t &ray, unsigned int mask, const IHa
 static Detouring::Hook detour_CGameMovement_TryPlayerMove;
 static int hook_CGameMovement_TryPlayerMove(CGameMovement* gamemovement, Vector* pFirstDest, trace_t* pFirstTrace) // Raphael: We still need to support player->m_surfaceFriction or what it's name was. I removed it since I currently can't get it.
 {
+	if (!func_MoveHelperServer || !func_CGameMovement_ClipVelocity || !func_CTraceFilterSimple_ShouldHitEntity || !enginetrace)
+		return detour_CGameMovement_TryPlayerMove.GetTrampoline<Symbols::CGameMovement_TryPlayerMove>()(gamemovement, pFirstDest, pFirstTrace);
+
 	int			bumpcount, numbumps;
 	Vector		dir;
 	float		d;
@@ -546,7 +549,14 @@ static int hook_CGameMovement_TryPlayerMove(CGameMovement* gamemovement, Vector*
 IEngineTrace* enginetrace = nullptr; // Not static since it's defined as extern in enginecallbacks.h
 void CSurfFixModule::Init(CreateInterfaceFn* appfn, CreateInterfaceFn* gamefn)
 {
-	enginetrace = (IEngineTrace*)appfn[0](INTERFACEVERSION_ENGINETRACE_SERVER, nullptr);
+	if (*appfn)
+		enginetrace = (IEngineTrace*)appfn[0](INTERFACEVERSION_ENGINETRACE_SERVER, nullptr);
+	else {
+		
+		SourceSDK::FactoryLoader engine_loader("engine");
+		enginetrace = engine_loader.GetInterface<IEngineTrace>(INTERFACEVERSION_ENGINETRACE_SERVER);
+	}
+
 	Detour::CheckValue("get interface", "enginetrace", enginetrace != nullptr);
 }
 

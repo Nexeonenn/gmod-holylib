@@ -358,18 +358,16 @@ public:
 
 class CLC_GMod_ClientToServer : public CNetMessage
 {
-public:
-	bool			ReadFromBuffer( bf_read &buffer );
-	bool			WriteToBuffer( bf_write &buffer );
-	const char		*ToString() const; // boobies xd
-	int				GetType() const { return clc_GMod_ClientToServer; }
-		const char* GetName() const { return "GMod_ClientToServer"; }
+	DECLARE_CLC_MESSAGE( GMod_ClientToServer ); // boobies xd
+	int				GetGroup() const { return INetChannelInfo::GMOD_NET; }
 
 	//IClientMessageHandler2 *m_pMessageHandler;
 	//bool Process() { return m_pMessageHandler->ProcessGMod_ClientToServer( this ); }
 
-	int magic; // offset
-	bf_read		m_DataIn;
+	int				m_nLength;
+	bf_read			m_DataIn;
+	bf_write		m_DataOut;
+	unsigned char	m_nType;
 };
 
 ///////////////////////////////////////////////////////////////////////////////////////
@@ -765,20 +763,6 @@ class SVC_TempEntities: public CNetMessage
 	int			m_nLength;
 	bf_read		m_DataIn;
 	bf_write	m_DataOut;
-};
-
-class SVC_Menu : public CNetMessage
-{
-public:
-	DECLARE_SVC_MESSAGE( Menu );
-
-	SVC_Menu() { m_bReliable = true; m_Type = DIALOG_MENU; m_MenuKeyValues = nullptr; };
-	SVC_Menu( DIALOG_TYPE type, KeyValues *data ); 
-	~SVC_Menu();
-
-	KeyValues	*m_MenuKeyValues;
-	DIALOG_TYPE m_Type;
-	int			m_iLength;
 };
 
 class SVC_GameEventList : public CNetMessage

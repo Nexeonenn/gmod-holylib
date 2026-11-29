@@ -52,6 +52,21 @@ lua_State* RawLua::MainState(lua_State* L)
     return mainthread(G(L));
 }
 
+GCtab* RawLua::TabNew(lua_State* L, uint32_t nArray, uint32_t nRec)
+{
+	return lj_tab_new(L, nArray, nRec);
+}
+
+void RawLua::GCBarrierF(global_State* g, void* pObject, void* pValue)
+{
+	lj_gc_barrierf(g, (GCobj*)pObject, (GCobj*)pValue);
+}
+
+void* RawLua::TabGet(lua_State* L, void* pTable, void* pKey)
+{
+	return (void*)lj_tab_get(L, (GCtab*)pTable, (cTValue*)pKey);
+}
+
 TValue* RawLua::CopyTValue(lua_State* L, TValue* o)
 {
 	TValue* newO = new TValue;

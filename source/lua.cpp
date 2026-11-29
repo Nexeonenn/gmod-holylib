@@ -21,8 +21,6 @@ extern "C"
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-Symbols::lua_pushtracablecclosure Lua::func_lua_pushtracablecclosure = nullptr;
-Symbols::lua_settracablecclosure Lua::func_lua_settracablecclosure = nullptr;
 thread_local lua_String Lua::pTempStr;
 bool Lua::g_bUsingLuaJIT = false;
 thread_local GarrysMod::Lua::ILuaInterface* Lua::pExecutingInterface = nullptr;
@@ -53,6 +51,18 @@ LUA_FUNCTION_STATIC(Test_GetEntity)
 	EHANDLE* pEntHandle = LUA->GetUserType<EHANDLE>(1, GarrysMod::Lua::Type::Entity);
 	// If something broke, either we will return false, or we will crash which is intended to make the tests fail.
 	LUA->PushBool(pEntity && pEntity->edict() && pEntity->edict()->m_EdictIndex == pEntHandle->GetEntryIndex() && pEntity->GetRefEHandle() == *pEntHandle);
+	return 1;
+}
+
+LUA_FUNCTION_STATIC(Test_GetEntityIndex)
+{
+	CBaseEntity* pEntity = Util::Get_Entity(LUA, 1, true);
+	EHANDLE* pEntHandle = LUA->GetUserType<EHANDLE>(1, GarrysMod::Lua::Type::Entity);
+	if (pEntity && pEntity->edict())
+		LUA->PushNumber(pEntity->edict()->m_EdictIndex);
+	else
+		LUA->PushNil();
+
 	return 1;
 }
 
@@ -253,6 +263,7 @@ static void SetupCoreTestFunctions(GarrysMod::Lua::ILuaInterface* pLua)
 	Util::StartTable(pLua);
 		Util::AddFunc(pLua, Test_PushEntity, "PushEntity");
 		Util::AddFunc(pLua, Test_GetEntity, "GetEntity");
+		Util::AddFunc(pLua, Test_GetEntityIndex, "GetEntityIndex");
 		Util::AddFunc(pLua, Test_RawGetEntity, "RawGetEntity"); // Used to test performance
 		Util::AddFunc(pLua, Test_GetPlayer, "GetPlayer");
 		Util::AddFunc(pLua, Test_ClearLuaTable, "ClearLuaTable");
@@ -545,6 +556,8 @@ static int hook_GMOD_LoadBinaryModule(lua_State* L, const char* pFileName)
 
 void Lua::AddDetour() // Our Lua Loader.
 {
+	GModLua::Init();
+
 	SourceSDK::ModuleLoader server_loader("server");
 	Detour::Create(
 		&detour_InitLuaClasses, "InitLuaClasses",
@@ -745,7 +758,7 @@ const char* Lua::TValueToString(TValue* pVal)
 // Should only be called by Default__index!
 bool Lua::FindOnObjectsMetaTable(lua_State* L, int nStackPos, int nKeyPos)
 {
-	if (Util::func_lj_tab_get)
+	if (Lua::HasInternals(L))
 	{
 		TValue* val = Lua::FastIndex2Addr(L, nStackPos);
 
@@ -755,7 +768,7 @@ bool Lua::FindOnObjectsMetaTable(lua_State* L, int nStackPos, int nKeyPos)
 			GCtab* meta = tabref(udata->GetMetaTable((GarrysMod::Lua::ILuaInterface*)L->luabase));
 			if (meta)
 			{
-				TValue* tabVal = (TValue*)Util::func_lj_tab_get(L, meta, Lua::LuaTop(L)-1);
+				TValue* tabVal = (TValue*)Lua::TabGet(L, meta, Lua::LuaTop(L)-1);
 				if (!tvisnil(tabVal))
 				{
 					copyTV(L, Lua::LuaIncrTop(L), tabVal);
@@ -1121,3 +1134,19 @@ int Lua::TraceRecord_UserData_GetEnv(lua_TraceRecorder* rec)
 	lj_tr_setbase(rec, 0, env ? envLoad : lj_tr_refnil(rec));
 	return 1;
 }
+
+static void InitOnClient(const CCommand &args)
+{
+	GarrysMod::Lua::ILuaInterface* LUA = Lua::GetRealm(GarrysMod::Lua::State::CLIENT);
+	if (!LUA)
+	{
+		Warning(PROJECT_NAME ": No client state found!\n");
+		return;
+	}
+
+	Lua::CreateLuaData(LUA, true);
+	g_pModuleManager.LuaInit(LUA, false);
+	// Do we clean up? Naah. This is just for testing anyways.
+	// I wanna use the vprof module and visualize clientside the scopes
+}
+static ConCommand initclient("holylib_initclient", InitOnClient, "Defines all HolyLib functions into the client realm", 0);

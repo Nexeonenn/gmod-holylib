@@ -29,8 +29,7 @@
 
 static ConVar net_showudp( "holylib_net_showudp", "0", 0, "Dump UDP packets summary to console" );
 static ConVar net_showtcp( "holylib_net_showtcp", "0", 0, "Dump TCP stream summary to console" );
-static std::string blocksize_value = std::to_string(MAX_ROUTABLE_PAYLOAD); // Required as else we crash since std::string would be deconstructed.
-static ConVar net_blocksize( "holylib_net_blocksize", blocksize_value.c_str(), 0, "Max fragment bytes per packet", true, FRAGMENT_SIZE, true, MAX_ROUTABLE_PAYLOAD );
+static ConVar net_blocksize( "holylib_net_blocksize", "24576", 0, "Max fragment bytes per packet", true, FRAGMENT_SIZE, true, 28672 );
 
 static ConVar net_showmsg( "holylib_net_showmsg", "0", 0, "Show incoming message: <0|1|name>" );
 static ConVar net_showfragments( "holylib_net_showfragments", "0", 0, "Show netchannel fragments" );
@@ -51,7 +50,7 @@ static ConVar net_minfragments( "holylib_net_minfragments", "1", 0, "Forces a mi
 static ConVar net_maxfragments( "holylib_net_maxfragments", "0", 0, "Forces a maximum number of fragments to be used. 0 = let the engine freely decide", true, 0, true, MAX_FRAGMENTS );
 
 static std::string routable_default = std::to_string(MAX_ROUTABLE_PAYLOAD); // Let's try to not crash
-static ConVar holylib_net_maxroutable("holylib_net_maxroutable", routable_default.c_str(), 0, "Maximum payload size", true, 0, true, MAX_ROUTABLE_PAYLOAD);
+static ConVar holylib_net_maxroutable("holylib_net_maxroutable", routable_default.c_str(), 0, "Maximum payload size", true, 576, true, MAX_ROUTABLE_PAYLOAD);
 
 extern bool Q_RemoveAllEvilCharacters2( char *pch ); // Because 64x is shit
 extern int  NET_SendStream( int nSock, const char * buf, int len, int flags );
@@ -328,21 +327,22 @@ void CNetChan::UncompressFragments( dataFragments_t *data )
 	data->isCompressed = false;
 }
 
-unsigned int CNetChan::RequestFile(const char *filename)
+unsigned int CNetChan::RequestFile(RequestFile_t requestType, unsigned int requestValue)
 {
-	m_FileRequestCounter++;
+	unsigned int transferID = m_FileRequestCounter++;
 
 	if ( net_showfragments.GetInt() == 2 )
 	{
-		DevMsg("RequestFile: %s (ID %i)\n", filename, m_FileRequestCounter );
+		DevMsg("RequestFile: %u %u (ID %i)\n", (unsigned int)requestType, requestValue, transferID );
 	}
 
 	m_StreamReliable.WriteUBitLong( net_File, NETMSG_TYPE_BITS );
-	m_StreamReliable.WriteUBitLong( m_FileRequestCounter, 32 );
-	m_StreamReliable.WriteString( filename );
+	m_StreamReliable.WriteUBitLong( transferID, 32 );
 	m_StreamReliable.WriteOneBit( 1 ); // request this file
+	m_StreamReliable.WriteOneBit( (int)requestType );
+	m_StreamReliable.WriteUBitLong( requestValue, 32 );
 
-	return m_FileRequestCounter;
+	return transferID;
 }
 
 void CNetChan::RequestFile_OLD(const char *filename, unsigned int transferID)
@@ -350,16 +350,15 @@ void CNetChan::RequestFile_OLD(const char *filename, unsigned int transferID)
 	Error( "Called RequestFile_OLD" );
 }
 
-void CNetChan::DenyFile(const char *filename, unsigned int transferID)
+void CNetChan::DenyFile(unsigned int transferID)
 {
 	if ( net_showfragments.GetInt() == 2 )
 	{
-		DevMsg("DenyFile: %s (ID %i)\n", filename, transferID );
+		DevMsg("DenyFile: (ID %i)\n", transferID );
 	}
 
 	m_StreamReliable.WriteUBitLong( net_File, NETMSG_TYPE_BITS );
 	m_StreamReliable.WriteUBitLong( transferID, 32 );
-	m_StreamReliable.WriteString( filename );
 	m_StreamReliable.WriteOneBit( 0 ); // deny this file
 }
 
@@ -384,7 +383,7 @@ bool CNetChan::SendFile(const char *filename, unsigned int transferID)
 
 	if ( !CreateFragmentsFromFile( sendfile, FRAG_FILE_STREAM, transferID	) )
 	{
-		DenyFile( sendfile, transferID ); // send host a deny message
+		DenyFile( transferID ); // send host a deny message
 		return false;
 	}
 
@@ -1900,14 +1899,15 @@ bool CNetChan::ProcessControlMessage( int cmd, bf_read &buf)
 	{
 		unsigned int transferID = buf.ReadUBitLong( 32 );
 
-		buf.ReadString( string, sizeof(string) );
-		if ( buf.ReadOneBit() != 0 && IsValidFileForTransfer( string ) )
+		if ( buf.ReadOneBit() != 0 )
 		{
-			m_MessageHandler->FileRequested( string, transferID );
+			RequestFile_t requestType = (RequestFile_t)buf.ReadOneBit();
+			unsigned int requestValue = buf.ReadUBitLong( 32 );
+			m_MessageHandler->FileRequested( requestType, requestValue, transferID );
 		}
 		else
 		{
-			m_MessageHandler->FileDenied( string, transferID );
+			m_MessageHandler->FileDenied( transferID );
 		}
 		return true;
 	}

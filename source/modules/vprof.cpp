@@ -35,6 +35,7 @@ public:
 };
 
 static ConVar holylib_vprof_exportreport("holylib_vprof_exportreport", "1", FCVAR_ARCHIVE, "If enabled, vprof results will be dumped into a file in the vprof/ folder");
+static ConVar holylib_vprof_trackscripts("holylib_vprof_trackscripts", "0", FCVAR_ARCHIVE, "If enabled, vprof will create a scope for all lua scripts GMod calls directly into (Calls always originate from CLuaInterface::CallFunctionProtected)");
 //static ConVar holylib_vprof_profilecfunc("holylib_vprof_profilecfunc", "0", 0, "If enabled, Lua->C calls will also be profiled.");
 
 static CVProfModule g_pVProfModule;
@@ -119,6 +120,8 @@ static void FinishSpew()
 }
 #endif
 
+static unordered_map<std::string, std::string, StringHash, StringEq> CallFunctionProtected_ids;  // key -> short id
+static unordered_map<int, std::string> CallFunctionProtected_labels; // short id -> full label
 static Detouring::Hook detour_CVProfile_OutputReport;
 static void hook_CVProfile_OutputReport(void* pProfile, int type, const tchar* pszStartMode, int budgetGroupID)
 {
@@ -151,6 +154,56 @@ static void hook_CVProfile_OutputReport(void* pProfile, int type, const tchar* p
 	if (fh)
 	{
 		std::string str = ss.str();
+
+		if (holylib_vprof_trackscripts.GetBool())
+		{
+			// Replace short IDs (e.g. LUA#00001) with their full labels
+			size_t pos = 0;
+			while ((pos = str.find("LUA#", pos)) != std::string::npos)
+			{
+				if (pos + 9 > str.size())
+				{
+					pos += 4;
+					continue;
+				}
+
+				int id = 0;
+				if (sscanf(str.c_str() + pos + 4, "%5d", &id) != 1)
+				{
+					pos += 4;
+					continue;
+				}
+
+				auto it = CallFunctionProtected_labels.find(id);
+				if (it != CallFunctionProtected_labels.end())
+				{
+					int spaces = 9;
+					for (int i=(pos + spaces); i<str.length(); ++i)
+					{
+						if (str[i] != ' ')
+						{
+							if (spaces > 9)
+								--spaces;
+
+							break;
+						}
+
+						++spaces;
+					}
+
+					// Will probably always be true anyways
+					// We are trying to keep the hierarchy print nice xd
+					if (spaces > it->second.length())
+						spaces = it->second.length();
+
+					str.replace(pos, spaces, it->second);
+					pos += it->second.size();
+				}
+				else
+					pos += 9;
+			}
+		}
+
 		g_pFullFileSystem->Write(str.c_str(), str.length(), fh);  
 		Msg(PROJECT_NAME ": Wrote vprof report into %s\n", filename.c_str());
 
@@ -366,6 +419,79 @@ static void* hook_CScriptedEntity_CallFunction(void* funky_srv, int pool, bool _
 	return detour_CScriptedEntity_CallFunction.GetTrampoline<Symbols::CScriptedEntity_CallFunction>()(funky_srv, pool, _bool);
 }
 
+static Detouring::Hook detour_CLuaInterface_CallFunctionProtected;
+static bool hook_CLuaInterface_CallFunctionProtected(GarrysMod::Lua::ILuaInterface* _this, int iArgs, int iRets, bool bShowErrors)
+{
+	if (!holylib_vprof_trackscripts.GetBool())
+		return detour_CLuaInterface_CallFunctionProtected.GetTrampoline<Symbols::CLuaInterface_CallFunctionProtected>()(_this, iArgs, iRets, bShowErrors);
+
+
+	lua_Debug ar = {};
+	_this->Push(-(iArgs + 1));
+	_this->GetInfo(">Sn", &ar);
+
+	// RaphaelIT7 (ToDo): I am pretty sure this can avoid a heap allocation if it hits performance
+	//std::string key(ar.short_src);
+	//key += ":";
+	//key += std::to_string(ar.linedefined);
+
+	char idBuffer[134];
+	size_t srcLen = strlen(ar.short_src);
+	memcpy(idBuffer, ar.short_src, srcLen);
+	memcpy(idBuffer + srcLen, &ar.linedefined, sizeof(ar.linedefined));
+	std::string_view key(idBuffer, srcLen + sizeof(ar.linedefined));
+
+	auto it = CallFunctionProtected_ids.find(key);
+	if (it == CallFunctionProtected_ids.end())
+	{
+		const char* src = ar.short_src[0] ? ar.short_src : "?";
+		if (strncmp(src, "addons/", 7) == 0)
+			src += 7;
+
+		// RaphaelIT7 (Verify):
+		// I think using snprintf can probably perform better, but I doubt we even create that many scopes
+		std::string full;
+		if (holylib_vprof_trackscripts.GetInt() == 1)
+		{ // A shorter version by default, convar description says already where they're coming from
+			full += (ar.linedefined > 0) ? std::to_string(ar.linedefined) : "?";
+			full += "@";
+			full += src;
+		} else
+		{
+			full += "CLuaInterface::CallFunctionProtected(";
+			full += (ar.linedefined > 0) ? std::to_string(ar.linedefined) : "?";
+			full += "@";
+			full += src;
+			full += ")";
+		}
+
+		if (full.length() < 52)
+		{
+			// RaphaelIT7:
+			// We can avoid storing a new Lua label since it fits nicely into VProfs 52 character limit
+			// This also results in a far nicer output when dumping
+			CallFunctionProtected_ids[key] = full;
+		} else {
+			static int cfp_counter = 0;
+			int id = ++cfp_counter;
+
+			// RaphaelIT7:
+			// Its 52 in length so that the vprof result is nicer even if its too long
+			char idLabel[53];
+			snprintf(idLabel, sizeof(idLabel), "LUA#%05d%-43s", id, "");
+
+			CallFunctionProtected_ids[key] = idLabel;
+			CallFunctionProtected_labels[id] = std::move(full);
+		}
+
+		it = CallFunctionProtected_ids.find(key);
+	}
+
+	VPROF_BUDGET( it->second.c_str(), "GMOD" );
+
+	return detour_CLuaInterface_CallFunctionProtected.GetTrampoline<Symbols::CLuaInterface_CallFunctionProtected>()(_this, iArgs, iRets, bShowErrors);
+}
+
 #if SYSTEM_WINDOWS
 DETOUR_THISCALL_START()
 	DETOUR_THISCALL_ADDFUNC3( hook_CVProfile_OutputReport, OutputReport, void*, int, const tchar*, int );
@@ -379,6 +505,7 @@ DETOUR_THISCALL_START()
 	DETOUR_THISCALL_ADDRETFUNC2( hook_CScriptedEntity_Call, void*, ScriptedCall, void*, int, int );
 	DETOUR_THISCALL_ADDRETFUNC2( hook_CScriptedEntity_CallFunctionStr, void*, CallFunctionStr, void*, const char*, bool );
 	DETOUR_THISCALL_ADDRETFUNC2( hook_CScriptedEntity_CallFunction, void*, CallFunctionInt, void*, int, bool );
+	DETOUR_THISCALL_ADDRETFUNC3( hook_CLuaInterface_CallFunctionProtected, bool, CallFunctionProtected, GarrysMod::Lua::ILuaInterface*, int, int, bool );
 DETOUR_THISCALL_FINISH();
 #endif
 
@@ -431,24 +558,19 @@ static void* hook_lj_BC_FUNCC(void* arg) // Find out the luajit function later.
 }
 #endif
 
-#if defined(ARCHITECTURE_X86) && defined(SYSTEM_LINUX)
+#if defined(SYSTEM_LINUX)
 // HACK!
 // GMod's libtier0_srv.so is fucked
 // All CL2Cache are LOCAL and not GLOBAL (inside .symtab) and do NOT exist inside .dynsym causing the linker to NOT link against them!
 // This probably happens because CVProfNode::CVProfNode is inlined and since only the CVProfNode class uses CL2Cache
 // And CVProfNode is only created inside CVProfNode::GetSubNode which is defined in tier0 the compiler decided to hide it? I dunno
-static Symbols::CL2Cache_Constructor func_CL2Cache_Constructor = nullptr;
+// UPDATE: The CL2Cache constructor/deconstructor both do nothing anymore? I could've sworn there was code... anyways time to drop
 CL2Cache::CL2Cache()
 {
-	if (func_CL2Cache_Constructor)
-		func_CL2Cache_Constructor(this);
 }
 
-static Symbols::CL2Cache_Deconstructor func_CL2Cache_Deconstructor = nullptr;
 CL2Cache::~CL2Cache()
 {
-	if (func_CL2Cache_Deconstructor)
-		func_CL2Cache_Deconstructor(this);
 }
 #endif
 
@@ -739,6 +861,13 @@ void CVProfModule::InitDetour(bool bPreServer)
 		tier0_loader.GetModule(), Symbols::CVProfile_OutputReportSym,
 		(void*)DETOUR_THISCALL( hook_CVProfile_OutputReport, OutputReport ), m_pID
 	);
+
+	SourceSDK::ModuleLoader lua_shared_loader("lua_shared");
+	Detour::Create(
+		&detour_CLuaInterface_CallFunctionProtected, "CLuaInterface::CallFunctionProtected",
+		lua_shared_loader.GetModule(), Symbols::CLuaInterface_CallFunctionProtectedSym,
+		(void*)DETOUR_THISCALL( hook_CLuaInterface_CallFunctionProtected, CallFunctionProtected ), m_pID
+	);
 	
 	SourceSDK::ModuleLoader server_loader("server");
 	Detour::Create(
@@ -829,14 +958,6 @@ void CVProfModule::InitDetour(bool bPreServer)
 
 	func_VProfRecord_IsPlayingBack = (Symbols::VProfRecord_IsPlayingBack)Detour::GetFunction(engine_loader.GetModule(), Symbols::VProfRecord_IsPlayingBackSym);
 	Detour::CheckFunction((void*)func_VProfRecord_IsPlayingBack, "VProfRecord_IsPlayingBack");
-
-#if defined(SYSTEM_LINUX)
-	func_CL2Cache_Constructor = (Symbols::CL2Cache_Constructor)Detour::GetFunction(tier0_loader.GetModule(), Symbols::CL2Cache_ConstructorSym);
-	Detour::CheckFunction((void*)func_CL2Cache_Constructor, "CL2Cache::Constructor");
-
-	func_CL2Cache_Deconstructor = (Symbols::CL2Cache_Deconstructor)Detour::GetFunction(tier0_loader.GetModule(), Symbols::CL2Cache_DeconstructorSym);
-	Detour::CheckFunction((void*)func_CL2Cache_Deconstructor, "CL2Cache::Deconstructor");
-#endif
 #endif
 
 #if defined(ARCHITECTURE_X86) && 0
@@ -862,11 +983,7 @@ void CVProfModule::InitDetour(bool bPreServer)
 struct VProfCounter
 {
 	const char* strName = nullptr;
-#if ARCHITECTURE_IS_X86_64
-	int* iValue = nullptr;
-#else
 	int64* iValue = nullptr;
-#endif
 };
 
 Push_LuaClass(VProfCounter)

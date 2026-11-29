@@ -39,11 +39,11 @@
 class CNetworkingReplacementModule : public IModule
 {
 public:
-	virtual void ServerActivate(edict_t *pEdictList, int edictCount, int clientMax) OVERRIDE;
-	virtual void InitDetour(bool bPreServer) OVERRIDE;
-	virtual const char* Name() { return "networkingreplacement"; };
-	virtual int Compatibility() { return LINUX32; };
-	virtual bool IsEnabledByDefault() { return false; };
+	void ServerActivate(edict_t *pEdictList, int edictCount, int clientMax) OVERRIDE;
+	void InitDetour(bool bPreServer) OVERRIDE;
+	const char* Name() { return "networkingreplacement"; };
+	int Compatibility() { return LINUX32 | LINUX64; };
+	bool IsEnabledByDefault() { return false; };
 };
 
 static CNetworkingReplacementModule g_pNetworkingReplacementModule;
@@ -248,6 +248,7 @@ public:
 	CUtlMap<DataIndex, DataEntry> m_pNetworkedData;
 	CUtlDict<CGMODVariant, DataIndex> m_pNonNetworkedData;
 	bool m_bFullUpdate;
+	void (*m_pChangeCallback)(void*, int, const CGMODVariant&);
 };
 
 static uint32_t MakeValueMask(int nBits)
@@ -1587,7 +1588,8 @@ void CNetworkingReplacementModule::InitDetour(bool bPreServer)
 	func_CFrameSnapshotManager_CreatePackedEntity = (Symbols::CFrameSnapshotManager_CreatePackedEntity)Detour::GetFunction(engine_loader.GetModule(), Symbols::CFrameSnapshotManager_CreatePackedEntitySym);
 	Detour::CheckFunction((void*)func_CFrameSnapshotManager_CreatePackedEntity, "CFrameSnapshotManager::CreatePackedEntity");
 
-	framesnapshotmanager = *Detour::ResolveSymbol<CFrameSnapshotManager*>(engine_loader, Symbols::g_FrameSnapshotManagerSym);
+	CFrameSnapshotManager** ppFrameSnapshotManager = Detour::ResolveSymbol<CFrameSnapshotManager*>(engine_loader, Symbols::g_FrameSnapshotManagerSym);
+	framesnapshotmanager = ppFrameSnapshotManager ? *ppFrameSnapshotManager : nullptr;
 	Detour::CheckValue("get class", "framesnapshotmanager", framesnapshotmanager != nullptr);
 
 #if defined(ARCHITECTURE_X86) && defined(SYSTEM_LINUX)

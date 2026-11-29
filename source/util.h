@@ -19,11 +19,6 @@ extern IVEngineServer* engine;
 
 #define VPROF_BUDGETGROUP_HOLYLIB _T("HolyLib")
 
-#if defined(GMOD_X86_64)
-#define V_CreateThreadPool CreateNewThreadPool
-#define V_DestroyThreadPool DestroyThreadPool
-#endif
-
 extern GarrysMod::Lua::ILuaInterface* g_Lua;
 
 enum ThreadState
@@ -122,6 +117,18 @@ namespace Util
 	{
 		LUA->PushString(Name);
 		LUA->PushNumber(value);
+		LUA->RawSet(-3);
+	}
+
+	// Adds both key = value but also value = key for easier API use
+	inline void AddEnum(GarrysMod::Lua::ILuaInterface* LUA, double value, const char* Name)
+	{
+		LUA->PushString(Name);
+		LUA->PushNumber(value);
+		LUA->RawSet(-3);
+
+		LUA->PushNumber(value);
+		LUA->PushString(Name);
 		LUA->RawSet(-3);
 	}
 
@@ -232,9 +239,6 @@ namespace Util
 
 	inline void StartThreadPool(IThreadPool* pool, ThreadPoolStartParams_t& startParams)
 	{
-#if ARCHITECTURE_IS_X86_64 && SYSTEM_LINUX && DEDICATED
-		startParams.bEnableOnLinuxDedicatedServer = true;
-#endif
 		pool->Start(startParams);
 	}
 
@@ -277,24 +281,6 @@ namespace Util
 	}
 
 	extern void AddDTVarToLoad(DTVarByOffset* pVar);
-
-	// More Lua stuff for UserData (NEVER NULL)
-	extern Symbols::lua_setfenv func_lua_setfenv;
-	extern Symbols::lua_touserdata func_lua_touserdata;  // Unused for now
-	extern Symbols::lua_gc func_lua_gc;
-	extern Symbols::lua_setallocf func_lua_setallocf;
-	extern Symbols::lua_newuserdata func_lua_newuserdata;
-
-	extern Symbols::lua_call func_lua_call; // Unused for now
-	extern Symbols::lua_pcall func_lua_pcall;
-	extern Symbols::lua_cpcall func_lua_cpcall; // Unused for now
-	extern Symbols::lua_insert func_lua_insert; // Unused for now
-	extern Symbols::lua_toboolean func_lua_toboolean; // Unused for now
-
-	// These can be NULL. Why? Because on 64x all the names are mangled making shit far more difficult...
-	extern Symbols::lj_tab_new func_lj_tab_new;
-	extern Symbols::lj_gc_barrierf func_lj_gc_barrierf;
-	extern Symbols::lj_tab_get func_lj_tab_get;
 
 	extern IVEngineServer* engineserver;
 	extern IServerGameClients* servergameclients;

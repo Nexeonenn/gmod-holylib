@@ -11,6 +11,8 @@
 #include "scripts/AngleFFI.h"
 #include "scripts/HolyLibUserDataFFI.h"
 #include "scripts/VoiceDataFFI.h"
+#include "entitylist_base.h"
+#include "edict.h"
 
 extern "C"
 {
@@ -21,8 +23,6 @@ extern "C"
 	#include "../luajit/src/lj_lib.h"
 	#include "../luajit/src/lj_err.h"
 	#include "../luajit/src/lj_cdata.h"
-	#include "../luajit/src/lj_cconv.h"
-	#include "../luajit/src/lj_cparse.h"
 }
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -128,57 +128,6 @@ const char* LuaDetour<R (*)(lua_State*, Args...), Func>::pszName;
 	}; \
 	static RegisterLuaDetour_##name registerLuaDetour_##name;
 
-/* Check first argument for a C type and returns its ID. */
-static CTypeID ffi_checkctype(lua_State *L, CTState *cts, TValue *param)
-{
-  TValue *o = L->base;
-  if (!(o < L->top)) {
-  err_argtype:
-	lj_err_argtype(L, 1, "C type");
-  }
-  if (tvisstr(o)) {  /* Parse an abstract C type declaration. */
-	GCstr *s = strV(o);
-	CPState cp;
-	int errcode;
-	cp.L = L;
-	cp.cts = cts;
-	cp.srcname = strdata(s);
-	cp.p = strdata(s);
-	cp.param = param;
-	cp.mode = CPARSE_MODE_ABSTRACT|CPARSE_MODE_NOIMPLICIT;
-	errcode = lj_cparse(&cp);
-	if (errcode) lj_err_throw(L, errcode);  /* Propagate errors. */
-	return cp.val.id;
-  } else {
-	GCcdata *cd;
-	if (!tviscdata(o)) goto err_argtype;
-	if (param && param < L->top) lj_err_arg(L, 1, LJ_ERR_FFI_NUMPARAM);
-	cd = cdataV(o);
-	return cd->ctypeid == CTID_CTYPEID ? *(CTypeID *)cdataptr(cd) : cd->ctypeid;
-  }
-}
-
-// RaphaelIT7: Lazy readding as I DONT want to recompile LuaJIT....
-static int ffi_cast(lua_State* L)
-{
-	CTState *cts = ctype_cts(L);
-	CTypeID id = ffi_checkctype(L, cts, NULL);
-	CType *d = ctype_raw(cts, id);
-	TValue *o = lj_lib_checkany(L, 2);
-	L->top = o+1;  /* Make sure this is the last item on the stack. */
-	if (!(ctype_isnum(d->info) || ctype_isptr(d->info) || ctype_isenum(d->info)))
-		lj_err_arg(L, 1, LJ_ERR_FFI_INVTYPE);
-
-	if (!(tviscdata(o) && cdataV(o)->ctypeid == id)) {
-		GCcdata *cd = lj_cdata_new(cts, id, d->size);
-		lj_cconv_ct_tv(cts, d, (uint8_t*)cdataptr(cd), o, CCF_CAST);
-		setcdataV(L, o, cd);
-		lj_gc_check(L);
-	}
-
-	return 1;
-}
-
 static thread_local int overrideFFIReference = -1;
 static int getffi(lua_State* L)
 {
@@ -190,12 +139,6 @@ static int getffi(lua_State* L)
 		lua_rawgeti(L, LUA_REGISTRYINDEX, overrideFFIReference);
 	} else {
 		lua_getfield(L, LUA_GLOBALSINDEX, "ffi");
-	}
-
-	if (lua_type(L, -1) == LUA_TTABLE)
-	{
-		lua_pushcclosure(L, ffi_cast, 0);
-		lua_setfield(L, -2, "cast");
 	}
 
 	return 1;
@@ -316,6 +259,10 @@ static void hook_luaL_openlibs(lua_State* L)
 		lua_pushcfunction(L, luaopen_jit_util);
 		lua_call(L, 0, 1);
 		lua_setfield(L, -2, "util");
+
+		lua_pushcfunction(L, luaopen_jit_vmdef);
+		lua_call(L, 0, 1);
+		lua_setfield(L, -2, "vmdef");
 	lua_pop(L, 1);
 
 	bOpenLibs = true;
@@ -330,7 +277,7 @@ static int TraceRecord_TypeID(lua_TraceRecorder* rec)
 {
 	lua_TraceEntry tr = lj_tr_getbase(rec, 0);
 #define typecheck(func, type) \
-	if (func(tr)) { lj_tr_setbase(rec, 1, lj_tr_kint(rec, type)); return 1; }
+	if (func(tr)) { lj_tr_setbase(rec, 0, lj_tr_kint(rec, type)); return 1; }
 
 	typecheck(tref_isnil, LUA_TNIL)
 	typecheck(tref_isbool, LUA_TBOOLEAN)
@@ -344,21 +291,14 @@ static int TraceRecord_TypeID(lua_TraceRecorder* rec)
 	if (tref_isudata(tr))
 	{
 		GCudata* ud = udataV((TValue*)lj_tr_getrtbase(rec, 0));
-		void* uddata = uddata(ud);
 		uint8_t type = ud->udtype;
 
-		lua_TraceEntry typetr = LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_U8, tr, TR_FIELD_UDATA_UDTYPE);
-		LJTR_EMIT(rec, TR_EQ, TR_TYPE_INT, typetr, lj_tr_kint(rec, ud->udtype));
+		LJTR_EMIT(rec, TR_GUARD_USERDATA_TYPE, TR_TYPE_U8, tr, type);
 
-		if (type == UDTYPE_USERDATA && uddata) // GMod Userdata
+		if (type == UDTYPE_USERDATA) // GMod Userdata
 		{
-			GMODudata* gmodUD = (GMODudata*)uddata;
-			lua_TraceEntry valuetr = LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_U8, tr, TR_FIELD_UDATA_UDTYPE);
-			LJTR_GEMIT(rec, (gmodUD ? TR_NE : TR_EQ), TR_TYPE_INT, valuetr, lj_tr_kint(rec, 0)); // We guard as safety
-			if (gmodUD) {
-				lj_tr_setbase(rec, 0, LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_U8, tr, TR_FIELD_GMOD_UDATA_TYPE));
-				return 1;
-			}
+			lj_tr_setbase(rec, 0, LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_U8, tr, TR_FIELD_GMOD_UDATA_TYPE_DIRECT));
+			return 1;
 		} else if (type > UDTYPE__MAX) { // HolyLib userdata
 			lj_tr_setbase(rec, 0, lj_tr_kint(rec, type)); // We just return the type since we already guard on it.
 			return 1;
@@ -377,6 +317,212 @@ static int TraceRecord_TypeID(lua_TraceRecorder* rec)
 static lua_CFunctionInfo ASMINFO_TypeID = [] { \
 	lua_CFunctionInfo info{}; \
 	info.traceFunc = TraceRecord_TypeID; \
+	return info; \
+}();
+
+// Multiple functions just load fields from gpGlobals
+// and since its static we can just load straight from the field address
+extern CGlobalVars* gpGlobals;
+static int TraceRecord_GlobalsField(lua_TraceRecorder* rec, const void* pField, lua_TraceRecorderType type)
+{
+	lua_TraceEntry val = LJTR_EMIT(rec, TR_XLOAD, type, lj_tr_kptr(rec, (void*)pField), 0);
+	if (type == TR_TYPE_FLOAT)
+		val = LJTR_EMIT(rec, TR_CONV, TR_TYPE_DOUBLE, val, 0);
+
+	lj_tr_setbase(rec, 0, val);
+	return 1;
+}
+
+#define GLOBALS_FIELD_TRACEREC(name, field, type) \
+static int TraceRecord_##name(lua_TraceRecorder* rec) \
+{ \
+	return gpGlobals ? TraceRecord_GlobalsField(rec, &gpGlobals->field, type) : -1; \
+} \
+\
+static lua_CFunctionInfo ASMINFO_##name = [] { \
+	lua_CFunctionInfo info{}; \
+	info.traceFunc = TraceRecord_##name; \
+	return info; \
+}();
+
+GLOBALS_FIELD_TRACEREC(CurTime, curtime, TR_TYPE_DOUBLE)
+GLOBALS_FIELD_TRACEREC(FrameTime, frametime, TR_TYPE_FLOAT)
+GLOBALS_FIELD_TRACEREC(RealTime, realtime, TR_TYPE_FLOAT)
+GLOBALS_FIELD_TRACEREC(TickCount, tickcount, TR_TYPE_INT)
+GLOBALS_FIELD_TRACEREC(MaxPlayers, maxClients, TR_TYPE_INT)
+GLOBALS_FIELD_TRACEREC(TickInterval, interval_per_tick, TR_TYPE_DOUBLE)
+#undef GLOBALS_FIELD_TRACEREC
+
+// Entity list lookup
+// We record the whole CBaseEntityList::LookupEntity function
+// This gives JIT the massive benefit of being able to nuke the duplicate lookups
+// making multiple entity calls really cheap
+static const CEntInfo* g_pEntInfoArray = nullptr;
+
+struct EntityHandle
+{
+	lua_TraceEntry ref = 0; // Loaded CBaseHandle::m_Index
+	CBaseHandle value = INVALID_EHANDLE_INDEX; // Runtime value while recording
+};
+
+struct EntityLookup
+{
+	lua_TraceEntry entIndex = 0; // CBaseHandle::GetEntryIndex() if the handle wasn't invalid
+	lua_TraceEntry pEnt = 0; // The entity pointer as intptr or const 0
+	IHandleEntity* pEntity = nullptr; // Runtime entity pointer while recording
+};
+
+// NULL is INVALID_EHANDLE_INDEX
+// Returns false if it isn't an Entity userdata / cannot be recorded
+static bool EntityHandle_Record(lua_TraceRecorder* rec, int arg, EntityHandle& handle)
+{
+	if (!tref_isudata(lj_tr_getbase(rec, arg)))
+		return false;
+
+	GCudata* ud = udataV((TValue*)lj_tr_getrtbase(rec, arg));
+	if (ud->udtype != UDTYPE_USERDATA)
+		return false;
+
+	GMODudata* pData = (GMODudata*)uddata(ud);
+	if (pData->type != GarrysMod::Lua::Type::Entity)
+		return false;
+
+	lua_TraceEntry self = lj_tr_getbase(rec, arg);
+	LJTR_EMIT(rec, TR_GUARD_USERDATA_TYPE, TR_TYPE_U8, self, UDTYPE_USERDATA);
+
+	lua_TraceEntry udType = LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_U8, self, TR_FIELD_GMOD_UDATA_TYPE_DIRECT);
+	LJTR_GEMIT(rec, TR_EQ, TR_TYPE_U8, udType, lj_tr_kint(rec, GarrysMod::Lua::Type::Entity));
+
+	lua_TraceEntry pHandle = LJTR_EMIT(rec, TR_FLOAD, TR_TYPE_PTR, self, TR_FIELD_GMOD_UDATA_DATA_DIRECT);
+	if (!pData->data)
+	{
+		LJTR_GEMIT(rec, TR_EQ, TR_TYPE_PTR, pHandle, lj_tr_knull(rec, TR_TYPE_PTR));
+		handle.ref = lj_tr_kint(rec, (int)INVALID_EHANDLE_INDEX);
+		return true;
+	}
+
+	LJTR_GEMIT(rec, TR_NE, TR_TYPE_PTR, pHandle, lj_tr_knull(rec, TR_TYPE_PTR));
+	handle.value = *(CBaseHandle*)pData->data;
+	handle.ref = LJTR_EMIT(rec, TR_XLOAD, TR_TYPE_INT, pHandle, 0);
+	return true;
+}
+
+// Mimic CBaseEntityList::LookupEntity
+static EntityLookup EntityList_RecordLookup(lua_TraceRecorder* rec, const EntityHandle& handle)
+{
+	EntityLookup lookup;
+	lookup.pEnt = lj_tr_kintp(rec, 0);
+	if (handle.value == (unsigned int)INVALID_EHANDLE_INDEX)
+	{
+		LJTR_GEMIT(rec, TR_EQ, TR_TYPE_INT, handle.ref, lj_tr_kint(rec, (int)INVALID_EHANDLE_INDEX));
+		return lookup;
+	}
+
+	LJTR_GEMIT(rec, TR_NE, TR_TYPE_INT, handle.ref, lj_tr_kint(rec, (int)INVALID_EHANDLE_INDEX));
+
+	// With the mask we also guarantee the index couldn't go out of bounds :3
+	lookup.entIndex = LJTR_EMIT(rec, TR_BAND, TR_TYPE_INT, handle.ref, lj_tr_kint(rec, ENT_ENTRY_MASK));
+	lua_TraceEntry serial = LJTR_EMIT(rec, TR_BSHR, TR_TYPE_INT, handle.ref, lj_tr_kint(rec, NUM_ENT_ENTRY_BITS));
+
+	// CEntInfo* pInfo = &m_EntPtrArray[entIndex]
+	lua_TraceEntry offset = lookup.entIndex;
+#if PLATFORM_64BITS
+	offset = LJTR_EMIT(rec, TR_CONV, TR_TYPE_I64, offset, 0);
+#endif
+	offset = LJTR_EMIT(rec, TR_MUL, TR_TYPE_INTP, offset, lj_tr_kintp(rec, sizeof(CEntInfo)));
+
+	lua_TraceEntry pInfo = LJTR_EMIT(rec, TR_ADD, TR_TYPE_PTR, lj_tr_kptr(rec, (void*)g_pEntInfoArray), offset);
+	lua_TraceEntry infoSerial = LJTR_EMIT(rec, TR_XRLOAD, TR_TYPE_INT, pInfo, offsetof(CEntInfo, m_SerialNumber));
+	const CEntInfo& info = g_pEntInfoArray[handle.value.GetEntryIndex()];
+	if (info.m_SerialNumber != handle.value.GetSerialNumber())
+	{
+		LJTR_GEMIT(rec, TR_NE, TR_TYPE_INT, infoSerial, serial);
+		return lookup;
+	}
+
+	LJTR_GEMIT(rec, TR_EQ, TR_TYPE_INT, infoSerial, serial);
+	lua_TraceEntry pEnt = LJTR_EMIT(rec, TR_XRLOAD, TR_TYPE_INTP, pInfo, offsetof(CEntInfo, m_pEntity));
+	if (!info.m_pEntity)
+	{
+		LJTR_GEMIT(rec, TR_EQ, TR_TYPE_INTP, pEnt, lj_tr_kintp(rec, 0));
+		return lookup;
+	}
+
+	LJTR_GEMIT(rec, TR_NE, TR_TYPE_INTP, pEnt, lj_tr_kintp(rec, 0));
+	lookup.pEnt = pEnt;
+	lookup.pEntity = info.m_pEntity;
+	return lookup;
+}
+
+static int TraceRecord_Entity_EntIndex(lua_TraceRecorder* rec)
+{
+	EntityHandle handle;
+	if (!EntityHandle_Record(rec, 0, handle))
+		return -1;
+
+	EntityLookup lookup = EntityList_RecordLookup(rec, handle);
+	if (!lookup.pEntity || handle.value.GetEntryIndex() >= MAX_EDICTS)
+		return -1;
+
+	LJTR_GEMIT(rec, TR_ULT, TR_TYPE_INT, lookup.entIndex, lj_tr_kint(rec, MAX_EDICTS));
+	lj_tr_setbase(rec, 0, lookup.entIndex);
+	return 1;
+}
+
+static lua_CFunctionInfo ASMINFO_Entity_EntIndex = [] { \
+	lua_CFunctionInfo info{}; \
+	info.traceFunc = TraceRecord_Entity_EntIndex; \
+	info.argType[0] = TR_TYPE_USERDATA; \
+	return info; \
+}();
+
+// GMod does pEnt != NULL && pEnt != GetWorldEntity()
+static int TraceRecord_Entity_IsValid(lua_TraceRecorder* rec)
+{
+	EntityHandle handle;
+	if (!EntityHandle_Record(rec, 0, handle))
+		return -1;
+
+	EntityLookup lookup = EntityList_RecordLookup(rec, handle);
+	bool bValid = lookup.pEntity != nullptr;
+	if (bValid)
+	{
+		bValid = handle.value.GetEntryIndex() != 0;
+		LJTR_GEMIT(rec, bValid ? TR_NE : TR_EQ, TR_TYPE_INT, lookup.entIndex, lj_tr_kint(rec, 0));
+	}
+
+	lj_tr_setbase(rec, 0, bValid ? lj_tr_reftrue(rec) : lj_tr_reffalse(rec));
+	return 1;
+}
+
+static lua_CFunctionInfo ASMINFO_Entity_IsValid = [] { \
+	lua_CFunctionInfo info{}; \
+	info.traceFunc = TraceRecord_Entity_IsValid; \
+	info.argType[0] = TR_TYPE_USERDATA; \
+	return info; \
+}();
+
+static int TraceRecord_Entity_Equal(lua_TraceRecorder* rec)
+{
+	EntityHandle handleA, handleB;
+	if (!EntityHandle_Record(rec, 0, handleA) || !EntityHandle_Record(rec, 1, handleB))
+		return -1;
+
+	EntityLookup a = EntityList_RecordLookup(rec, handleA);
+	EntityLookup b = EntityList_RecordLookup(rec, handleB);
+
+	bool bEqual = a.pEntity == b.pEntity;
+	LJTR_GEMIT(rec, bEqual ? TR_EQ : TR_NE, TR_TYPE_INTP, a.pEnt, b.pEnt);
+
+	lj_tr_setbase(rec, 0, bEqual ? lj_tr_reftrue(rec) : lj_tr_reffalse(rec));
+	return 1;
+}
+
+static lua_CFunctionInfo ASMINFO_Entity_Equal = [] { \
+	lua_CFunctionInfo info{}; \
+	info.traceFunc = TraceRecord_Entity_Equal; \
+	info.argType[0] = TR_TYPE_USERDATA; \
+	info.argType[1] = TR_TYPE_USERDATA; \
 	return info; \
 }();
 
@@ -444,6 +590,48 @@ void CLuaJITModule::LuaInit(GarrysMod::Lua::ILuaInterface* pLua, bool bServerIni
 	bOpenLibs = false;
 }
 
+static void RegisterEntityJIT(lua_State* L, const char* funcName, lua_CFunctionInfo* info)
+{
+	lua_getfield(L, LUA_REGISTRYINDEX, "Entity");
+	if (lua_istable(L, -1))
+	{
+		lua_getfield(L, -1, funcName);
+		if (lua_isfunction(L, -1)) {
+			lua_settracablecclosure(L, -1, info);
+			Msg(PROJECT_NAME " - jit: Added JIT support for Entity:%s\n", funcName);
+		}
+
+		lua_pop(L, 1);
+	}
+
+	lua_pop(L, 1);
+}
+
+static void RegisterGlobalJIT(lua_State* L, const char* tableName, const char* funcName, lua_CFunctionInfo* info)
+{
+	int top = lua_gettop(L);
+	if (tableName)
+	{
+		lua_getfield(L, LUA_GLOBALSINDEX, tableName);
+		if (!lua_istable(L, -1))
+		{
+			lua_settop(L, top);
+			return;
+		}
+
+		lua_getfield(L, -1, funcName);
+	} else
+		lua_getfield(L, LUA_GLOBALSINDEX, funcName);
+
+	if (lua_iscfunction(L, -1))
+	{
+		lua_settracablecclosure(L, -1, info);
+		Msg(PROJECT_NAME " - jit: Added JIT support for %s%s%s\n", tableName ? tableName : "", tableName ? "." : "", funcName);
+	}
+
+	lua_settop(L, top);
+}
+
 // We load the FFI scripts after LuaInit allowing them to properly work AFTER all new Lua types were registered.
 void CLuaJITModule::PostLuaInit(GarrysMod::Lua::ILuaInterface* pLua, bool bServerInit)
 {
@@ -508,6 +696,25 @@ void CLuaJITModule::PostLuaInit(GarrysMod::Lua::ILuaInterface* pLua, bool bServe
 		Msg(PROJECT_NAME " - jit: Added JIT support for TypeID\n");
 	}
 	pLua->Pop(1);
+
+	if (gpGlobals)
+	{
+		RegisterGlobalJIT(L, nullptr, "CurTime", &ASMINFO_CurTime);
+		RegisterGlobalJIT(L, nullptr, "FrameTime", &ASMINFO_FrameTime);
+		RegisterGlobalJIT(L, nullptr, "RealTime", &ASMINFO_RealTime);
+		RegisterGlobalJIT(L, "engine", "TickCount", &ASMINFO_TickCount);
+		RegisterGlobalJIT(L, "game", "MaxPlayers", &ASMINFO_MaxPlayers);
+		RegisterGlobalJIT(L, "engine", "TickInterval", &ASMINFO_TickInterval);
+	}
+
+	if (g_pEntityList)
+	{
+		g_pEntInfoArray = g_pEntityList->GetEntInfoPtrByIndex(0);
+
+		RegisterEntityJIT(L, "EntIndex", &ASMINFO_Entity_EntIndex);
+		RegisterEntityJIT(L, "IsValid", &ASMINFO_Entity_IsValid);
+		RegisterEntityJIT(L, "__eq", &ASMINFO_Entity_Equal);
+	}
 }
 
 Override(luaJIT_setmode);
@@ -646,12 +853,6 @@ Override(luaopen_table);
 // Override(luaL_error);
 // Override(lua_pushfstring);
 
-using lua_error_t = decltype(&lua_error);
-static lua_error_t func_lua_error = nullptr;
-
-using lua_pushvfstring_t = decltype(&lua_pushvfstring);
-static lua_pushvfstring_t func_lua_pushvfstring = nullptr;
-
 static int hook_luaL_error(lua_State* L, const char* fmt, ...)
 {
 	va_list args;
@@ -664,15 +865,9 @@ static int hook_luaL_error(lua_State* L, const char* fmt, ...)
 		return lua_error(L);
 	}
 
-	if (!func_lua_pushvfstring)
-		Error("Missing lua_pushvfstring!\n");
-
-	if (!func_lua_error)
-		Error("Missing lua_erro!\n");
-
-	func_lua_pushvfstring(L, fmt, args);
+	GModLua::PushVFString(L, fmt, args);
 	va_end(args);
-	return func_lua_error(L);
+	return GModLua::LuaError(L);
 }
 
 static const char* hook_lua_pushfstring(lua_State* L, const char* fmt, ...)
@@ -687,10 +882,7 @@ static const char* hook_lua_pushfstring(lua_State* L, const char* fmt, ...)
 		return ret;
 	}
 
-	if (!func_lua_pushvfstring)
-		Error("Missing lua_pushvfstring!\n");
-
-	const char* ret = func_lua_pushvfstring(L, fmt, args);
+	const char* ret = GModLua::PushVFString(L, fmt, args);
 	va_end(args);
 	return ret;
 }
@@ -718,30 +910,6 @@ void CLuaJITModule::InitDetour(bool bPreServer)
 	SimpleOverride(luaL_newstate); // GMod uses this one actually
 	SimpleOverride(lua_newstate);
 
-	func_lua_pushvfstring = (lua_pushvfstring_t)Detour::GetFunction(lua_shared_loader.GetModule(), Symbol::FromName("lua_pushvfstring"));
-	Detour::CheckFunction((void*)func_lua_pushvfstring, "lua_pushvfstring");
-
-	func_lua_error = (lua_error_t)Detour::GetFunction(lua_shared_loader.GetModule(), Symbol::FromName("lua_error"));
-	Detour::CheckFunction((void*)func_lua_error, "lua_error");
-
-	// RaphaelIT7 (ToDo): I want all of these below to not be overwritten, we should always properly check Lua::IsHolyState(L)
-	// Util::func_lua_rawgeti = &lua_rawgeti;
-	// Util::func_lua_rawseti = &lua_rawseti;
-
-	Util::func_lj_tab_new = &lj_tab_new;
-	Util::func_lua_setfenv = &lua_setfenv;
-	Util::func_lua_touserdata = &lua_touserdata;
-	Util::func_lua_gc = &lua_gc;
-	Lua::func_luaL_checklstring = &luaL_checklstring;
-	Util::func_lua_pcall = &lua_pcall;
-	Util::func_lua_insert = &lua_insert;
-	Util::func_lua_toboolean = &lua_toboolean;
-	Util::func_lua_setallocf = &lua_setallocf;
-	Util::func_lua_newuserdata = &lua_newuserdata;
-	Util::func_lj_gc_barrierf = (Symbols::lj_gc_barrierf)&lj_gc_barrierf;
-	Util::func_lj_tab_get = (Symbols::lj_tab_get)&lj_tab_get;
-	Lua::func_lua_pushtracablecclosure = (Symbols::lua_pushtracablecclosure)&lua_pushtracablecclosure;
-	Lua::func_lua_settracablecclosure = (Symbols::lua_settracablecclosure)&lua_settracablecclosure;
 	Lua::g_bUsingLuaJIT = true;
 
 	m_bIsEnabled = true;

@@ -100,13 +100,18 @@ static unordered_map<IPhysicsObject*, ILuaPhysicsEnvironment*> g_pObjects; // co
 // It's driving me insane, somehow it's at 160 but there is A LOT that is supposed to be before it....
 // The entire layout of IVP_Real_Object is a mess and I don't want to figure that out rn
 static bool g_bIsValidClientData = false;
+#if ARCHITECTURE_IS_X86
+static constexpr size_t IVP_REAL_OBJECT_CLIENT_DATA_OFFSET = 0x0A0;
+#else
+static constexpr size_t IVP_REAL_OBJECT_CLIENT_DATA_OFFSET = 0x100;
+#endif
 static inline CPhysicsObject* GetClientDataFromGModObject(GMODSDK::IVP_Real_Object* pObj)
 {
 	if (!pObj)
 		return nullptr;
 
 	// Offset can easily be found in IVP_Real_Object constructor (It's the very last instruction load & store)
-	CPhysicsObject* pPhys = (CPhysicsObject*)*(void**)((char*)pObj + 0x0A0);
+	CPhysicsObject* pPhys = (CPhysicsObject*)*(void**)((char*)pObj + IVP_REAL_OBJECT_CLIENT_DATA_OFFSET);
 
 	// We only check ones and then pray its fine
 	// It's highly unlikely that we read the wrong offset yet still find a entry from a garbage pointer
@@ -616,7 +621,8 @@ class CLuaPhysicsObjectEvent : public IPhysicsObjectEvent
 public:
 	void ObjectWake(IPhysicsObject* obj)
 	{
-		g_Collisions->ObjectWake(obj);
+		if (g_Collisions)
+			g_Collisions->ObjectWake(obj);
 
 		if (m_iObjectWakeFunction == -1)
 			return;
@@ -628,7 +634,8 @@ public:
 
 	void ObjectSleep(IPhysicsObject* obj)
 	{
-		g_Collisions->ObjectSleep(obj);
+		if (g_Collisions)
+			g_Collisions->ObjectSleep(obj);
 
 		if (m_iObjectSleepFunction == -1)
 			return;
@@ -1153,6 +1160,9 @@ LUA_FUNCTION_STATIC(physenv_DestroyEnvironment)
 	{
 		for (int i = pEnvironment->GetObjects().Count(); --i >= 0; )
 		{
+			if (i >= pEnvironment->GetObjects().Count())
+				continue;
+
 			IPhysicsObject* pObject = pEnvironment->GetObjects()[i];
 			CBaseEntity* pEntity = (CBaseEntity*)pObject->GetGameData();
 			if (pEntity)
@@ -1746,6 +1756,8 @@ LUA_FUNCTION_STATIC(IPhysicsEnvironment_SetObjectEventHandler)
 	LUA->CheckType(2, GarrysMod::Lua::Type::Function);
 	LUA->CheckType(3, GarrysMod::Lua::Type::Function);
 
+	TryFetchingGCollisions();
+
 	LUA->Push(3);
 	LUA->Push(2);
 	if (pLuaEnv->pObjectEvent)
@@ -2335,20 +2347,18 @@ LUA_FUNCTION_STATIC(physcollide_CollideWrite)
 		LUA->ThrowError("Failed to get IPhysicsCollision!");
 
 	int iSize = g_pPhysCollide->CollideSize(pCollide);
-	char* pData = (char*)stackalloc(iSize);
-	g_pPhysCollide->CollideWrite(pData, pCollide, bSwap);
-	LUA->PushString(pData, iSize);
+	std::vector<char> pData(iSize);
+	g_pPhysCollide->CollideWrite(pData.data(), pCollide, bSwap);
+	LUA->PushString(pData.data(), iSize);
 	return 1;
 }
 
 LUA_FUNCTION_STATIC(physcollide_UnserializeCollide)
 {
-	Get_CPhysCollide(LUA, 1, true);
-
 	size_t iSize;
-	const char* pData = Lua::CheckLString(LUA, 2, &iSize);
+	const char* pData = Lua::CheckLString(LUA, 1, &iSize);
 
-	int index = LUA->CheckNumber(3);
+	int index = (int)LUA->CheckNumber(2);
 
 	if (!g_pPhysCollide)
 		LUA->ThrowError("Failed to get IPhysicsCollision!");
@@ -2695,6 +2705,9 @@ void CPhysEnvModule::LuaShutdown(GarrysMod::Lua::ILuaInterface* pLua)
 		Util::RemoveField(pLua, "CreateEnvironment");
 		Util::RemoveField(pLua, "GetActiveEnvironmentByIndex");
 		Util::RemoveField(pLua, "DestroyEnvironment");
+		Util::RemoveField(pLua, "GetCurrentEnvironment");
+		Util::RemoveField(pLua, "GetAllEnvironments");
+		Util::RemoveField(pLua, "EnablePhysHook");
 
 		Util::RemoveField(pLua, "FindCollisionSet");
 		Util::RemoveField(pLua, "FindOrCreateCollisionSet");
@@ -2703,7 +2716,10 @@ void CPhysEnvModule::LuaShutdown(GarrysMod::Lua::ILuaInterface* pLua)
 		Util::RemoveField(pLua, "SetLagThreshold");
 		Util::RemoveField(pLua, "GetLagThreshold");
 		Util::RemoveField(pLua, "SetPhysSkipType");
+		Util::RemoveField(pLua, "GetPhysSkipType");
+		Util::RemoveField(pLua, "ShouldSkip");
 
+		Util::RemoveField(pLua, "IVP_None");
 		Util::RemoveField(pLua, "IVP_NoSkip");
 		Util::RemoveField(pLua, "IVP_SkipImpact");
 		Util::RemoveField(pLua, "IVP_SkipSimulation");
@@ -2711,6 +2727,18 @@ void CPhysEnvModule::LuaShutdown(GarrysMod::Lua::ILuaInterface* pLua)
 	}
 
 	Util::NukeTable(pLua, "physcollide");
+
+	for (auto& [pEnv, pLuaEnv] : g_pEnvironmentToLua)
+	{
+		if (!pLuaEnv->pObjectEvent || pLuaEnv->pLua != pLua)
+			continue;
+
+		if (g_Collisions && pLuaEnv->pEnvironment)
+			pLuaEnv->pEnvironment->SetObjectEventHandler(g_Collisions);
+
+		delete pLuaEnv->pObjectEvent;
+		pLuaEnv->pObjectEvent = nullptr;
+	}
 
 	DeleteAll_CPhysCollide(pLua);
 	DeleteAll_CPhysConvex(pLua);

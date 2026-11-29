@@ -441,6 +441,22 @@ int luaopen_jit_util(lua_State *L)
   return 1;
 }
 
+/* -- jit.vmdef module ---------------------------------------------------- */
+
+#ifndef LUAJIT_DISABLE_JITUTIL
+
+#include "lj_vmdefsrc.h"
+
+LUALIB_API int luaopen_jit_vmdef(lua_State *L)
+{
+  if (luaL_loadbuffer(L, lj_vmdef_src, sizeof(lj_vmdef_src) - 1, "=jit.vmdef"))
+    lua_error(L);
+  lua_call(L, 0, 1);
+  return 1;
+}
+
+#endif
+
 /* -- jit.opt module ------------------------------------------------------ */
 
 #if LJ_HASJIT
@@ -541,6 +557,35 @@ LJLIB_CF(jit_opt_start)
     }
   }
   return 0;
+}
+
+/* udata flags that apply to userdata created afterwards */
+static int jitopt_udata_defaultflag(lua_State *L, uint8_t flag)
+{
+  global_State *g = G(L);
+  int prev = (g->udata_defaultflags & flag) != 0;
+  lj_lib_checkany(L, 1);
+  if (lua_toboolean(L, 1))
+    g->udata_defaultflags |= flag;
+  else
+    g->udata_defaultflags &= (uint8_t)~flag;
+  lua_pushboolean(L, prev);
+  return 1;
+}
+
+LJLIB_CF(jit_opt_userdata_setusertable)
+{
+  return jitopt_udata_defaultflag(L, LJ_UDATA_FLAG_USERTABLE);
+}
+
+LJLIB_CF(jit_opt_userdata_setmetaaccess)
+{
+  return jitopt_udata_defaultflag(L, LJ_UDATA_FLAG_USEMETAFORACCESS);
+}
+
+LJLIB_CF(jit_opt_userdata_setimmutable)
+{
+  return jitopt_udata_defaultflag(L, LJ_UDATA_FLAG_IMMUTABLE);
 }
 
 #include "lj_libdef.h"
@@ -773,6 +818,7 @@ LUALIB_API int luaopen_jit(lua_State *L)
 #endif
 #ifndef LUAJIT_DISABLE_JITUTIL
   lj_lib_prereg(L, LUA_JITLIBNAME ".util", luaopen_jit_util, tabref(L->env));
+  lj_lib_prereg(L, LUA_JITLIBNAME ".vmdef", luaopen_jit_vmdef, tabref(L->env));
 #endif
 #if LJ_HASJIT
   LJ_LIB_REG(L, "jit.opt", jit_opt);

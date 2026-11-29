@@ -755,11 +755,63 @@ LUA_API int lua_userdata_setmetaaccess(lua_State *L, int idx, int set)
   return 0;
 }
 
+LUA_API int lua_userdata_setimmutable(lua_State *L, int idx, int set)
+{
+  cTValue *o = index2adr(L, idx);
+  if (tvisudata(o))
+  {
+    GCudata* ud = udataV(o);
+    if (set) {
+      ud->flags |= LJ_UDATA_FLAG_IMMUTABLE;
+    } else {
+      ud->flags &= ~LJ_UDATA_FLAG_IMMUTABLE;
+    }
+    return 1;
+  }
+
+  return 0;
+}
+
+static int metatable_setflag(lua_State *L, int idx, uint8_t flag, int set)
+{
+  cTValue *o = index2adr(L, idx);
+  if (tvistab(o))
+  {
+    GCtab *t = tabV(o);
+    if (set) {
+      t->udflags |= flag;
+    } else {
+      t->udflags &= (uint8_t)~flag;
+    }
+    return 1;
+  }
+
+  return 0;
+}
+
+LUA_API int lua_metatable_setusertable(lua_State *L, int idx, int set)
+{
+  return metatable_setflag(L, idx, LJ_UDATA_FLAG_USERTABLE, set);
+}
+
+LUA_API int lua_metatable_setmetaaccess(lua_State *L, int idx, int set)
+{
+  return metatable_setflag(L, idx, LJ_UDATA_FLAG_USEMETAFORACCESS, set);
+}
+
+LUA_API int lua_metatable_setimmutable(lua_State *L, int idx, int set)
+{
+  return metatable_setflag(L, idx, LJ_UDATA_FLAG_IMMUTABLE, set);
+}
+
 static int lua_CFunc_info(lua_State* L, GCfunc* fn, lua_CFunctionInfo* info)
 {
+  if (!fn->c.callinfo)
+    return 0;
+
   for (int infoIDX=0; infoIDX<MAX_CFUNC_CALLINFOS; ++infoIDX)
   {
-    if (!fn->c.callinfo[infoIDX].func)
+    if (!CFUNC_CI_USED(&fn->c.callinfo[infoIDX]))
       continue;
 
     int invalid = 0;
@@ -780,7 +832,7 @@ static int lua_CFunc_info(lua_State* L, GCfunc* fn, lua_CFunctionInfo* info)
 
   for (int infoIDX=0; infoIDX<MAX_CFUNC_CALLINFOS; ++infoIDX)
   {
-    if (!fn->c.callinfo[infoIDX].func)
+    if (!CFUNC_CI_USED(&fn->c.callinfo[infoIDX]))
       return infoIDX;
   }
 
@@ -796,6 +848,12 @@ static void lua_fillCFuncInfo(lua_State* L, GCfunc* fn, lua_CFunctionInfo* info)
   // Technically not required (& we remove/skip it anyways below) - but I do require it, you should be AWARE of the args!
   if (info->givestate && info->argType[0] != TR_TYPE_LUASTATE)
     return;
+
+  if (!fn->c.callinfo) {
+    CFuncCallInfo *ci = (CFuncCallInfo *)lj_mem_new(L, MAX_CFUNC_CALLINFOS*sizeof(CFuncCallInfo));
+    memset(ci, 0, MAX_CFUNC_CALLINFOS*sizeof(CFuncCallInfo));
+    fn->c.callinfo = ci;
+  }
 
   fn->c.callinfo[infoIDX].traceFunc = (lua_TraceRecorderFunction)info->traceFunc;
   fn->c.callinfo[infoIDX].func = (ASMFunction)info->asmFunc;
@@ -1268,6 +1326,8 @@ LUA_API void lua_rawseti(lua_State *L, int idx, int n)
   GCtab *t = tabV(index2adr(L, idx));
   TValue *dst, *src;
   lj_checkapi_slot(1);
+  if (LJ_UNLIKELY(isreadonly(t)))
+    lj_err_msg(L, LJ_ERR_READONLY);
   dst = lj_tab_setint(L, t, n);
   src = L->top-1;
   copyTV(L, dst, src);

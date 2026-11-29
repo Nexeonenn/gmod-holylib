@@ -173,6 +173,10 @@ LUA_API int   (lua_pushthread) (lua_State *L);
 
 LUA_API int (lua_userdata_setusertable) (lua_State *L, int idx, int set);
 LUA_API int (lua_userdata_setmetaaccess) (lua_State *L, int idx, int set);
+LUA_API int (lua_userdata_setimmutable) (lua_State *L, int idx, int set);
+LUA_API int (lua_metatable_setusertable) (lua_State *L, int idx, int set);
+LUA_API int (lua_metatable_setmetaaccess) (lua_State *L, int idx, int set);
+LUA_API int (lua_metatable_setimmutable) (lua_State *L, int idx, int set);
 
 typedef unsigned char lua_CFunctionInfoCallConv;
 enum {
@@ -206,7 +210,10 @@ enum {
   TR_TYPE_STRING, // a GCstr when input, lua_String when output!
   TR_TYPE_CHARS, // const char* - NULL Terminated! (will result in a Lua string alloc! -> lj_str_new)
   TR_TYPE_NIL,
+  // If you use this for a XLOAD then do NOT use knull as JIT may fold it away if you compare it against 0 or another pointer!
   TR_TYPE_PTR,
+  // kint64 on 64x - kint on 32x
+  TR_TYPE_INTP,
 };
 
 typedef unsigned char lua_TraceField;
@@ -266,8 +273,8 @@ enum {
   TR_FLOAD, // a = value, b = lua_TraceField
   TR_FREF, // a = value, b = lua_TraceField - This OP acts as a reference for the FSTORE
   TR_FSTORE, // a = TR_FREF, b = store value
-  // IMPORTANT! Our TR_XLOAD/XSTORE functions work differently from JITs IR_XLOAD/STORE!
-  TR_XLOAD, // a = value, b = size_t offset of the value
+  TR_XLOAD, // a = pointer (const/tref)
+  TR_XRLOAD, // a = base pointer, b = size_t offset - Loads from base + offset (TR_XREF + TR_XLOAD)
   TR_XREF, // a = value, b = size_t offset of the value
   TR_XSTORE, // a = TR_XREF, b = store value
 
@@ -350,6 +357,8 @@ typedef struct lua_TraceRecorderEntry
 {
   lua_TraceRecorderOP op;
   lua_TraceRecorderType type;
+  unsigned char guard : 1;
+  // padding here free to use later on
   union {
     unsigned int a;
     void* aptr;
@@ -362,7 +371,6 @@ typedef struct lua_TraceRecorderEntry
     size_t c;
     void* cptr;
   };*/
-  unsigned int guard : 1;
 } lua_TraceRecorderEntry;
 
 // These are internal values, you should never use/modify them.
@@ -465,6 +473,7 @@ LUA_API lua_TraceEntry (lj_tr_emit) (lua_TraceRecorder* tr, lua_TraceRecorderEnt
 LUA_API lua_TraceEntry (lj_tr_kint) (lua_TraceRecorder* tr, int val);
 LUA_API lua_TraceEntry (lj_tr_k64) (lua_TraceRecorder* tr, size_t val); // unsigned
 LUA_API lua_TraceEntry (lj_tr_kint64) (lua_TraceRecorder* tr, size_t val); // signed!
+LUA_API lua_TraceEntry (lj_tr_kintp) (lua_TraceRecorder* tr, size_t val); // TR_TYPE_INTP
 LUA_API lua_TraceEntry (lj_tr_knum) (lua_TraceRecorder* tr, lua_Number val);
 LUA_API lua_TraceEntry (lj_tr_kptr) (lua_TraceRecorder* tr, void* val);
 LUA_API lua_TraceEntry (lj_tr_knull) (lua_TraceRecorder* tr, lua_TraceRecorderType type);

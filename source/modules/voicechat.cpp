@@ -106,9 +106,25 @@ struct VoiceData
 			memcpy(pData, pNewData, iLength);
 	}
 
-	inline void SetDataDirect(char* pNewData)
+	inline void SetDataDirect(char* pNewData, uint16_t iNewLength)
 	{
+		if (pData && pData != pNewData)
+			delete[] pData;
+
 		pData = pNewData;
+		iLength = iDataLength = iNewLength;
+	}
+
+	inline void NukeDecompressedData()
+	{
+		if (pDecompressedData)
+		{
+			delete[] pDecompressedData;
+			pDecompressedData = nullptr;
+		}
+
+		iDecompressedLength = 0;
+		bDecompressedChanged = false;
 	}
 
 	inline VoiceData* CreateCopy()
@@ -502,6 +518,7 @@ LUA_JIT_WRAPPED_3(VoiceData_SetData,
 
 	size_t iDataLength = Lua::GetGCStrLength(pCompressedData);
 	pData->SetData(Lua::GetGCStrData(pCompressedData), ClampVoiceDataLength(iNewLength, iDataLength));
+	pData->NukeDecompressedData();
 }
 
 // This is the JIT version with (userdata, string) args while the above is (userdata, string, int)
@@ -517,6 +534,7 @@ LUA_JIT_RAW_2(VoiceData_SetData_NoLength,
 
 	size_t iDataLength = Lua::GetGCStrLength(pCompressedData);
 	pData->SetData(Lua::GetGCStrData(pCompressedData), ClampVoiceDataLength(-1, iDataLength));
+	pData->NukeDecompressedData();
 }
 
 LUA_FUNCTION_STATIC(VoiceData_SetProximity)
@@ -622,6 +640,14 @@ struct WavAudioFile {
 		return currentPos;
 	}
 
+	unsigned int RemainingBytes()
+	{
+		if (currentPos >= dataSize)
+			return 0;
+
+		return dataSize - currentPos;
+	}
+
 private:
 	char* data = nullptr;
 	unsigned int dataSize = 0;
@@ -720,7 +746,13 @@ struct VoiceStream {
 			g_pFullFileSystem->Read(&tickRate, sizeof(int), fh);
 
 			int serverTickRate = (int)std::ceil(1 / gpGlobals->interval_per_tick);
-			scaleRate = (int)std::ceil(serverTickRate / tickRate);
+			if (tickRate <= 0)
+			{
+				delete pStream;
+				return nullptr;
+			}
+
+			scaleRate = (double)serverTickRate / tickRate;
 
 			count = 0;
 			g_pFullFileSystem->Read(&count, sizeof(int), fh);
@@ -735,7 +767,7 @@ struct VoiceStream {
 			g_pFullFileSystem->Read(&tickNumber, sizeof(int), fh);
 
 			uint16_t length;
-			if (version == VOICESTREAM_VERSION_1)
+			if (version == VOICESTREAM_VERSION_1 || version == VOICESTREAM_VERSION_2)
 			{
 				int tempLength;
 				g_pFullFileSystem->Read(&tempLength, sizeof(int), fh);
@@ -755,8 +787,7 @@ struct VoiceStream {
 			g_pFullFileSystem->Read(data, length, fh);
 
 			VoiceData* voiceData = new VoiceData;
-			voiceData->SetLength(length);
-			voiceData->SetDataDirect(data);
+			voiceData->SetDataDirect(data, length);
 
 			pStream->SetIndex((int)std::ceil(tickNumber * scaleRate), voiceData);
 		}
@@ -858,6 +889,7 @@ struct VoiceStream {
 		double scale = static_cast<double>(outRate) / inRate;
 		size_t outCount = static_cast<size_t>(in.size() * scale);
 		if (outCount < 2) outCount = 2;
+		if (outCount > (size_t)1 << 28) return {};
 
 		std::vector<int16_t> out(outCount);
 
@@ -988,11 +1020,25 @@ struct VoiceStream {
 		const int inputBitsPerSample = header.bitsPerSample;
 		const int inputBytesPerSample = inputBitsPerSample / 8;
 		int sampleRate = header.sampleRate;
-		if (inputBitsPerSample % 8 != 0 || inputBitsPerSample > 64 || inputChannels < 1 || inputChannels > 2) {
+		if (inputBitsPerSample < 8 || inputBitsPerSample % 8 != 0 || inputBitsPerSample > 64 || inputChannels < 1 || inputChannels > 2) {
 			if (g_pVoiceChatModule.InDebug() == 1)
 			{
 				Warning(PROJECT_NAME " - voicechat - LoadWave: invalid sampleRate or channels! (%i, %i)\n", inputBitsPerSample, inputChannels);
 			}
+			return nullptr;
+		}
+
+		int64_t nBytesAvailable = 0;
+		if (fh)
+			nBytesAvailable = (int64_t)g_pFullFileSystem->Size(fh) - (int64_t)g_pFullFileSystem->Tell(fh);
+		else
+			nBytesAvailable = pWav->RemainingBytes();
+
+		if ((int64_t)header.dataSize > nBytesAvailable)
+		{
+			if (g_pVoiceChatModule.InDebug() == 1)
+				Warning(PROJECT_NAME " - voicechat - LoadWave: data size is bigger than the file!\n");
+
 			return nullptr;
 		}
 

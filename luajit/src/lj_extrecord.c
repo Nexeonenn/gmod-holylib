@@ -84,6 +84,10 @@ IRType LJ_FASTCALL lj_recext_ctype_to_irtype(lua_TraceRecorderType type)
       return IRT_STR;
     case TR_TYPE_CHARS:
       return IRT_STR;
+    case TR_TYPE_PTR:
+      return IRT_PTR;
+    case TR_TYPE_INTP:
+      return IRT_INTP;
     default:
       return IRT_NIL;
   }
@@ -251,11 +255,17 @@ lua_TraceEntry lj_tr_emit(lua_TraceRecorder* tr, lua_TraceRecorderEntry entry)
     }
     case TR_XLOAD:
     {
+      TRef ptr = (TRef)entry.a;
+      IRType t = lj_recext_ctype_to_irtype(entry.type);
+      return (lua_TraceEntry)emitir(EMIT_IRT(IR_XLOAD, t), ptr, 0);
+    }
+    case TR_XRLOAD:
+    {
       TRef base = (TRef)entry.a;
       size_t offset = entry.b;
-      TRef val = emitir(IRT(IR_ADD, IRT_PTR), base, lj_ir_kintp(J, offset));
+      TRef ptr = emitir(IRT(IR_ADD, IRT_PTR), base, lj_ir_kintp(J, offset));
       IRType t = lj_recext_ctype_to_irtype(entry.type);
-      return (lua_TraceEntry)emitir(EMIT_IRT(IR_XLOAD, t), val, 0);
+      return (lua_TraceEntry)emitir(EMIT_IRT(IR_XLOAD, t), ptr, 0);
     }
     case TR_XREF:
     {
@@ -498,7 +508,7 @@ lua_TraceEntry lj_tr_emit(lua_TraceRecorder* tr, lua_TraceRecorderEntry entry)
     case TR_CONV:
     {
       TRef val = (TRef)entry.a;
-      IRType st = irt_type(IR(val)->t);
+      IRType st = tref_type(val);
       IRType dt = lj_recext_ctype_to_irtype(entry.type);
       return (lua_TraceEntry)emitir(EMIT_IRT(IR_CONV, dt), val, st|((dt) << 5));
     }
@@ -654,6 +664,11 @@ lua_TraceEntry lj_tr_k64(lua_TraceRecorder* tr, size_t val)
 lua_TraceEntry lj_tr_kint64(lua_TraceRecorder* tr, size_t val)
 {
   return (lua_TraceEntry)lj_ir_kint64(TR2J(tr), val);
+}
+
+lua_TraceEntry lj_tr_kintp(lua_TraceRecorder* tr, size_t val)
+{
+  return (lua_TraceEntry)lj_ir_kintp(TR2J(tr), val);
 }
 
 lua_TraceEntry lj_tr_knum(lua_TraceRecorder* tr, lua_Number val)

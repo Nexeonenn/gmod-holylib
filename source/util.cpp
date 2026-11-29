@@ -53,11 +53,7 @@ void ReferencedLuaUserData::ForceGlobalRelease(void* pData)
 			continue;
 		
 		bFound = true;
-		for (auto& [_, userData] : owningData)
-		{
-			if (userData->GetData())
-				userData->SetData(nullptr); // Remove any references any LuaUserData holds to us.
-		}
+		it2->second->SetData(nullptr);
 	}
 
 	if (!bFound)
@@ -88,6 +84,7 @@ void ReferencedLuaUserData::ForceGlobalRelease(void* pData)
 		it2->second->Release(nullptr);
 #else
 		it2->second->Release(pState->pLua);
+		owningData.erase(it2);
 #endif
 	}
 }
@@ -387,7 +384,7 @@ INetChannel* Util::Get_NetChannel(GarrysMod::Lua::ILuaInterface* pLua, int iStac
 	INetChannel* pChannel = nullptr;
 	CBaseClient* pClient = nullptr;
 #if MODULE_EXISTS_GAMESERVER
-	pClient = Get_CBaseClient(pLua, iStackPos, bError);
+	pClient = Get_CBaseClient(pLua, iStackPos, false);
 	if (pClient && pClient->IsConnected())
 	{
 		pChannel = pClient->GetNetChannel();
@@ -395,11 +392,12 @@ INetChannel* Util::Get_NetChannel(GarrysMod::Lua::ILuaInterface* pLua, int iStac
 	else
 #endif
 	{
-		CBasePlayer* pPlayer = Get_Player(pLua, iStackPos, bError);
+		CBasePlayer* pPlayer = pClient ? nullptr : Get_Player(pLua, iStackPos, bError);
 		if (pPlayer)
 		{
 			pClient = Util::GetClientByPlayer(pPlayer);
-			pChannel = pClient->GetNetChannel();
+			if (pClient)
+				pChannel = pClient->GetNetChannel();
 		}
 	}
 
@@ -761,11 +759,12 @@ DLL_EXPORT void hook_Sys_Error_Internal_ignore_this_function_in_crashes_check_yo
 	{
 		if (strError.find(it->msg) != std::string_view::npos)
 		{
-			if (--it->count == 0)
-			{
+			if (it->count <= 1)
 				g_pErrorsToIgnore.erase(it);
-				return;
-			}
+			else
+				--it->count;
+
+			return;
 		}
 	}
 
@@ -792,25 +791,8 @@ static uint64_t g_pGModVersion = 0;
 
 IGet* Util::get = nullptr;
 CBaseEntityList* g_pEntityList = nullptr;
-Symbols::lua_rawseti Lua::func_lua_rawseti = nullptr;
-Symbols::lua_rawgeti Lua::func_lua_rawgeti = nullptr;
 IGameEventManager2* Util::gameeventmanager = nullptr;
 IServerGameDLL* Util::servergamedll = nullptr;
-Symbols::lj_tab_new Util::func_lj_tab_new = nullptr;
-Symbols::lj_gc_barrierf Util::func_lj_gc_barrierf = nullptr;
-Symbols::lj_tab_get Util::func_lj_tab_get = nullptr;
-Symbols::lua_setfenv Util::func_lua_setfenv = nullptr;
-Symbols::lua_touserdata Util::func_lua_touserdata = nullptr;
-Symbols::lua_type Lua::func_lua_type = nullptr;
-Symbols::lua_gc Util::func_lua_gc = nullptr;
-Symbols::lua_setallocf Util::func_lua_setallocf = nullptr;
-Symbols::lua_newuserdata Util::func_lua_newuserdata = nullptr;
-Symbols::luaL_checklstring Lua::func_luaL_checklstring = nullptr;
-Symbols::lua_call Util::func_lua_call = nullptr;
-Symbols::lua_pcall Util::func_lua_pcall = nullptr;
-Symbols::lua_cpcall Util::func_lua_cpcall = nullptr;
-Symbols::lua_insert Util::func_lua_insert = nullptr;
-Symbols::lua_toboolean Util::func_lua_toboolean = nullptr;
 void Util::AddDetour()
 {
 	if (g_pModuleManager.GetAppFactory())
@@ -828,7 +810,11 @@ void Util::AddDetour()
 	Detour::CheckValue("get interface", "IGameEventManager", gameeventmanager != nullptr);
 
 	SourceSDK::FactoryLoader server_loader("server");
+#if defined(SYSTEM_WINDOWS) && ARCHITECTURE_IS_X86_64
+	pUserMessages = Detour::ResolveSymbolWithOffset<CUserMessages>(server_loader.GetModule(), Symbols::UsermessagesSym);
+#else
 	pUserMessages = Detour::ResolveSymbol<CUserMessages>(server_loader, Symbols::UsermessagesSym);
+#endif
 	Detour::CheckValue("get class", "usermessages", pUserMessages != nullptr);
 
 	if (g_pModuleManager.GetAppFactory())
@@ -877,10 +863,15 @@ void Util::AddDetour()
 
 	// Why must getting IServer be an inconsistent hell :sob:
 #if SYSTEM_WINDOWS
-	server = Detour::ResolveSymbolNoDereference<IServer>( engine_loader, Symbol::FromName( "?sv@@3VCGameServer@@A" ) );
-	// Update (ToDo): it broke again for Windows clients- tested on 32x dev
+	server = Detour::ResolveSymbolWithOffset<IServer>( engine_loader.GetModule(), Symbols::svSym );
+	if (!server)
+		server = Detour::ResolveSymbolNoDereference<IServer>( engine_loader, Symbol::FromName( "?sv@@3VCGameServer@@A" ) );
 #else
 	server = InterfacePointers::Server();
+#if !ARCHITECTURE_IS_X86
+	if (!server)
+		server = Detour::ResolveSymbol<IServer>(engine_loader, Symbols::svSym);
+#endif
 #endif
 	Detour::CheckValue("get class", "IServer", server != nullptr);
 
@@ -916,67 +907,6 @@ void Util::AddDetour()
 
 	func_CM_Vis = (Symbols::CM_Vis)Detour::GetFunction(engine_loader.GetModule(), Symbols::CM_VisSym);
 	Detour::CheckFunction((void*)func_CM_Vis, "CM_Vis");
-
-	SourceSDK::ModuleLoader lua_shared_loader("lua_shared");
-	Lua::func_lua_rawseti = (Symbols::lua_rawseti)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_rawsetiSym);
-	Detour::CheckFunction((void*)Lua::func_lua_rawseti, "lua_rawseti");
-
-	Lua::func_lua_rawgeti = (Symbols::lua_rawgeti)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_rawgetiSym);
-	Detour::CheckFunction((void*)Lua::func_lua_rawgeti, "lua_rawgeti");
-
-	func_lj_tab_new = (Symbols::lj_tab_new)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lj_tab_newSym);
-	Detour::CheckFunction((void*)func_lj_tab_new, "lj_tab_new");
-
-	func_lua_touserdata = (Symbols::lua_touserdata)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_touserdataSym);
-	Detour::CheckFunction((void*)func_lua_touserdata, "lua_touserdata");
-
-	Lua::func_lua_type = (Symbols::lua_type)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_typeSym);
-	Detour::CheckFunction((void*)Lua::func_lua_type, "lua_type");
-
-	func_lua_gc = (Symbols::lua_gc)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_gcSym);
-	Detour::CheckFunction((void*)func_lua_gc, "lua_gc");
-
-	func_lua_setallocf = (Symbols::lua_setallocf)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_setallocfSym);
-	Detour::CheckFunction((void*)func_lua_setallocf, "lua_setallocf");
-
-	func_lua_setfenv = (Symbols::lua_type)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_setfenvSym);
-	Detour::CheckFunction((void*)func_lua_setfenv, "lua_setfenv");
-
-	Lua::func_luaL_checklstring = (Symbols::luaL_checklstring)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::luaL_checklstringSym);
-	Detour::CheckFunction((void*)Lua::func_luaL_checklstring, "luaL_checklstring");
-
-	func_lua_call = (Symbols::lua_call)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_callSym);
-	Detour::CheckFunction((void*)func_lua_call, "lua_call");
-
-	func_lua_pcall = (Symbols::lua_pcall)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_pcallSym);
-	Detour::CheckFunction((void*)func_lua_pcall, "lua_pcall");
-
-	func_lua_cpcall = (Symbols::lua_cpcall)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_cpcallSym);
-	Detour::CheckFunction((void*)func_lua_cpcall, "lua_cpcall");
-
-	func_lua_insert = (Symbols::lua_insert)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_insertSym);
-	Detour::CheckFunction((void*)func_lua_insert, "lua_insert");
-
-	func_lua_toboolean = (Symbols::lua_toboolean)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_tobooleanSym);
-	Detour::CheckFunction((void*)func_lua_toboolean, "lua_toboolean");
-
-	func_lj_gc_barrierf = (Symbols::lj_gc_barrierf)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lj_gc_barrierfSym);
-	Detour::CheckFunction((void*)func_lj_gc_barrierf, "lj_gc_barrierf");
-
-	func_lj_tab_get = (Symbols::lj_tab_get)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lj_tab_getSym);
-	Detour::CheckFunction((void*)func_lj_tab_get, "lj_tab_get");
-
-	func_lua_newuserdata = (Symbols::lua_newuserdata)Detour::GetFunction(lua_shared_loader.GetModule(), Symbols::lua_newuserdataSym);
-	Detour::CheckFunction((void*)func_lua_newuserdata, "lua_newuserdata");
-
-	if (
-		!func_lua_touserdata || !Lua::func_lua_type || !func_lua_setfenv || !Lua::func_luaL_checklstring || !func_lua_call ||
-		!func_lua_pcall || !func_lua_cpcall || !func_lua_insert || !func_lua_toboolean || !func_lua_newuserdata
-		)
-	{
-		// This is like the ONLY dependency we have on symbols that without we cannot function.
-		Error(PROJECT_NAME " - core: Failed to load an important symbol which we utterly depend on.\n");
-	}
 
 	func_CBaseEntity_GetLuaEntity = (Symbols::CBaseEntity_GetLuaEntity)Detour::GetFunction(server_loader.GetModule(), Symbols::CBaseEntity_GetLuaEntitySym);
 	Detour::CheckFunction((void*)func_CBaseEntity_GetLuaEntity, "CBaseEntity::GetLuaEntity");

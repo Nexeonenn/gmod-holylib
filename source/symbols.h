@@ -104,11 +104,7 @@ struct ThreadPoolStartParams_t;
 #define GMCOMMON_CALLING_CONVENTION
 #endif
 
-#if ARCHITECTURE_IS_X86_64
-#define SIMPLETHREAD_RETURNVALUE long long unsigned
-#else
-#define SIMPLETHREAD_RETURNVALUE unsigned
-#endif
+#define SIMPLETHREAD_RETURNVALUE uintp
 
  /*
   * I need to figure out how to hook into shit without breaking it on windows.
@@ -128,7 +124,6 @@ struct ThreadPoolStartParams_t;
  * 3 - Windows 64x
  * 4 - Windows Dedicated 32x (falls back to Windows 32x if non existent)
  * 5 - Windows Dedicated 64x (falls back to Windows 64x if non existent)
- * 6 - Windows 64x DEV
  */
 namespace Symbols
 {
@@ -165,9 +160,6 @@ namespace Symbols
 		This is because else we might call the loaded function from Gmod when in reality our luajit build has taken over which would cause a crash!
 	*/
 
-	using lua_pushtracablecclosure = void (*)(lua_State* L, void* info);
-	using lua_settracablecclosure = void (*)(lua_State* L, int idx, void* info);
-
 	using lua_rawseti = void (*)(lua_State* L, int index, int i);
 	extern const Symbol lua_rawsetiSym;
 
@@ -185,9 +177,6 @@ namespace Symbols
 
 	using lua_setfenv = int (*)(lua_State *L, int idx);
 	extern const Symbol lua_setfenvSym;
-
-	using lua_touserdata = void* (*)(lua_State *L, int idx);
-	extern const Symbol lua_touserdataSym;
 
 	using lua_type = int (*)(lua_State *L, int idx);
 	extern const Symbol lua_typeSym;
@@ -208,20 +197,15 @@ namespace Symbols
 	using lua_pcall = int (*)(lua_State *L, int nArgs, int nRets, int nErrorFunc);
 	extern const Symbol lua_pcallSym;
 
-	using lua_cpcall = int (*)(lua_State *L, void* func, void* ud);
-	extern const Symbol lua_cpcallSym;
+	using lua_pushvfstring = const char* (*)(lua_State *L, const char* fmt, va_list argp);
+	extern const Symbol lua_pushvfstringSym;
 
-	using lua_insert = void (*)(lua_State *L, int idx);
-	extern const Symbol lua_insertSym;
-
-	using lua_toboolean = int (*)(lua_State *L, int idx);
-	extern const Symbol lua_tobooleanSym;
-
-	using lua_newuserdata = void* (*)(lua_State *L, size_t sz);
-	extern const Symbol lua_newuserdataSym;
+	using lua_error = int (*)(lua_State *L);
+	extern const Symbol lua_errorSym;
 
 	extern const std::vector<Symbol> CGetSym;
 	extern const std::vector<Symbol> gEntListSym;
+	extern const std::vector<Symbol> svSym;
 
 	using CSteam3Server_NotifyClientDisconnect = void (GMCOMMON_CALLING_CONVENTION*)(void* server, CBaseClient* client);
 	extern const std::vector<Symbol> CSteam3Server_NotifyClientDisconnectSym;
@@ -346,7 +330,11 @@ namespace Symbols
 	using CNetworkStringTable_DeleteAllStrings = void (GMCOMMON_CALLING_CONVENTION*)(void* table);
 	extern const std::vector<Symbol> CNetworkStringTable_DeleteAllStringsSym;
 
+#if defined(SYSTEM_WINDOWS)
+	using CNetworkStringTable_Deconstructor = void (GMCOMMON_CALLING_CONVENTION*)(void* table, unsigned int flags); // Windows only has the scalar deleting destructor
+#else
 	using CNetworkStringTable_Deconstructor = void (GMCOMMON_CALLING_CONVENTION*)(void* table);
+#endif
 	extern const std::vector<Symbol> CNetworkStringTable_DeconstructorSym;
 
 	//---------------------------------------------------------------------------------
@@ -512,12 +500,6 @@ namespace Symbols
 	using CVProfile_FreeNodes_R = void (*)(void* profile, void *pNode);
 	extern const std::vector<Symbol> CVProfile_FreeNodes_RSym;
 	
-	using CL2Cache_Constructor = void (*)(void* cache);
-	extern const std::vector<Symbol> CL2Cache_ConstructorSym;
-	
-	using CL2Cache_Deconstructor = void (*)(void* cache);
-	extern const std::vector<Symbol> CL2Cache_DeconstructorSym;
-	
 	using CVProfNode_MarkFrame = void (*)(void* node);
 	extern const std::vector<Symbol> CVProfNode_MarkFrameSym;
 
@@ -526,6 +508,9 @@ namespace Symbols
 
 	using VProfRecord_IsPlayingBack = bool (*)();
 	extern const std::vector<Symbol> VProfRecord_IsPlayingBackSym;
+
+	using CLuaInterface_CallFunctionProtected = bool (GMCOMMON_CALLING_CONVENTION*)(void*, int, int, bool);
+	extern const std::vector<Symbol> CLuaInterface_CallFunctionProtectedSym;
 
 	//---------------------------------------------------------------------------------
 	// Purpose: networking Symbols
@@ -758,11 +743,7 @@ namespace Symbols
 	using CBaseClient_OnRequestFullUpdate = void (GMCOMMON_CALLING_CONVENTION*)(void* client);
 	extern const std::vector<Symbol> CBaseClient_OnRequestFullUpdateSym;
 
-#if PLATFORM_64BITS
-	using CGameClient_SpawnPlayer = bool (GMCOMMON_CALLING_CONVENTION*)(void* client);
-#else
 	using CGameClient_SpawnPlayer = void (GMCOMMON_CALLING_CONVENTION*)(void* client);
-#endif
 	extern const std::vector<Symbol> CGameClient_SpawnPlayerSym;
 
 	using CBaseServer_ProcessConnectionlessPacket = bool (GMCOMMON_CALLING_CONVENTION*)(void* server, netpacket_s* packet);
@@ -774,7 +755,11 @@ namespace Symbols
 	using CNetChan_SendDatagram = int (GMCOMMON_CALLING_CONVENTION*)(CNetChan* chan, bf_write *datagram);
 	extern const std::vector<Symbol> CNetChan_SendDatagramSym;
 
+#if defined(SYSTEM_WINDOWS)
+	using CNetChan_D2 = void (GMCOMMON_CALLING_CONVENTION*)(CNetChan* chan, unsigned int flags); // Windows only has the scalar deleting destructor
+#else
 	using CNetChan_D2 = void (GMCOMMON_CALLING_CONVENTION*)(CNetChan* chan);
+#endif
 	extern const std::vector<Symbol> CNetChan_D2Sym;
 
 	using NET_CreateNetChannel = INetChannel* (*)(int socket, netadr_t* adr, const char* name, INetChannelHandler* handler, bool bForceNewCHannel, int nProtocolVersion);
@@ -864,7 +849,11 @@ namespace Symbols
 	// extern const std::vector<Symbol> Filter_SendBanSym;
 
 	using NET_FindNetChannel = CNetChan* (*)(int socket, netadr_t &adr);
+	using netadr_s_CompareAdr = bool (GMCOMMON_CALLING_CONVENTION*)(const netadr_t* _this, const netadr_t& adr, bool onlyBase);
+	using netadr_s_ToString = const char* (GMCOMMON_CALLING_CONVENTION*)(const netadr_t* _this, bool onlyBase);
 	extern const std::vector<Symbol> NET_FindNetChannelSym;
+	extern const std::vector<Symbol> netadr_s_CompareAdrSym;
+	extern const std::vector<Symbol> netadr_s_ToStringSym;
 
 	using CNetChan_Constructor = void (GMCOMMON_CALLING_CONVENTION*)(CNetChan* pChanenl);
 	extern const std::vector<Symbol> CNetChan_ConstructorSym;
@@ -874,6 +863,9 @@ namespace Symbols
 
 	using NET_ReceiveDatagram = bool (*)(int sock, netpacket_s* packet);
 	extern const std::vector<Symbol> NET_ReceiveDatagramSym;
+
+	using NET_ReceiveP2PDatagram = bool (*)(int sock, netpacket_s* packet);
+	extern const std::vector<Symbol> NET_ReceiveP2PDatagramSym;
 
 	using NET_GetLastError = int (*)();
 	extern const std::vector<Symbol> NET_GetLastErrorSym;
@@ -929,16 +921,18 @@ namespace Symbols
 	using GMODTable_Encode = PackedEntity* (*)(const unsigned char *pStruct, DVariant *pVar, const SendProp *pProp, bf_write *pOut, int objectID);
 	extern const std::vector<Symbol> GMODTable_EncodeSym;
 
+	using RecvTable_Decode = bool (*)(void* pTable, void* pStruct, bf_read* pIn, int objectID, bool updateDTI);
+	extern const std::vector<Symbol> RecvTable_DecodeSym;
+
+	using GMODTable_Decode = void (*)(void* pDecodeInfo);
+	extern const std::vector<Symbol> GMODTable_DecodeSym;
+
+	using CGMODDataTable_Skip = bool (*)(bf_read* pIn);
+	extern const std::vector<Symbol> CGMODDataTable_SkipSym;
+
 	//---------------------------------------------------------------------------------
 	// Purpose: crashhandler Symbols
 	//---------------------------------------------------------------------------------
-#if defined(SYSTEM_LINUX) && ARCHITECTURE_X86
-	using add_command = bool (__attribute__((regparm(2))) *)(const char* cmd, int cmd_len);
-#else
-	using add_command = bool (*)(const char* cmd, int cmd_len);
-#endif
-	extern const std::vector<Symbol> add_commandSym;
-
 	using CTextConsoleUnix_GetLine = char* (*)(void* _this);
 	extern const std::vector<Symbol> CTextConsoleUnix_GetLineSym;
 

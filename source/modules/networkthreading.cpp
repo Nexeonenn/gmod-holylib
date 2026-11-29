@@ -29,7 +29,7 @@ public:
 	void LevelShutdown() override;
 	void Think(bool bSimulating) override;
 	const char* Name() override { return "networkthreading"; };
-	int Compatibility() override { return LINUX32; };
+	int Compatibility() override { return LINUX32 | LINUX64; };
 	bool IsEnabledByDefault() override { return true; };
 };
 
@@ -342,7 +342,9 @@ static inline bool IsValidChallenge(netadr_t &adr, int nChallengeValue)
 	CRC32_Init(&hash);
 	CRC32_ProcessBuffer(&hash, &challenge, sizeof(challenge));
 	CRC32_Final(&hash);
-	//Msg("g_nChallengeNr: %i == %i (%s)\n", (int)hash, nChallengeValue, adr.ToString());
+	if (g_pNetworkThreadingModule.InDebug())
+		Msg("g_nChallengeNr: %i == %i (%s)\n", (int)hash, nChallengeValue, adr.ToString());
+
 	if ((int)hash == nChallengeValue)
 		return true;
 
@@ -353,7 +355,9 @@ static inline bool IsValidChallenge(netadr_t &adr, int nChallengeValue)
 	CRC32_ProcessBuffer(&hash, &challenge, sizeof(challenge));
 	CRC32_Final(&hash);
 
-	//Msg("g_nLastChallengeNr: %i == %i (%s)\n", (int)hash, nChallengeValue, adr.ToString());
+	if (g_pNetworkThreadingModule.InDebug())
+		Msg("g_nLastChallengeNr: %i == %i (%s)\n", (int)hash, nChallengeValue, adr.ToString());
+
 	return (int)hash == nChallengeValue;
 }
 
@@ -381,7 +385,9 @@ static inline bool EnforceConnectionlessChallenge(netpacket_s* pPacket, int type
 	if (type != A2S_PLAYER && type != A2S_RULES && type != A2S_INFO)
 		return false;
 
-	//Msg("verifying challenge! (%s - %i)\n", pPacket->from.ToString(), type);
+	if (g_pNetworkThreadingModule.InDebug())
+		Msg("verifying challenge! (%s - %i)\n", pPacket->from.ToString(), type);
+	
 	// Now it can only be A2S_INFO, A2S_PLAYER, A2S_RULES
 	int challenge = (int)pPacket->message.ReadLong();
 	if (IsValidChallenge(pPacket->from, challenge))
@@ -390,7 +396,14 @@ static inline bool EnforceConnectionlessChallenge(netpacket_s* pPacket, int type
 		return false;
 	}
 
-	//Msg("Requesting challenge! (%s - %i)\n", pPacket->from.ToString(), type);
+	// Hacky? Why? No idea... But sometimes a client gets stuck in a weird spam of back and forth and I feel like its us replying weirdly
+	// ToDo: Move A2S handling into here away from steam's blackbox.
+	if (challenge != INVALID_CHALLENGE)
+		return false;
+
+	if (g_pNetworkThreadingModule.InDebug())
+		Msg("Requesting challenge! (%s - %i)\n", pPacket->from.ToString(), type);
+	
 	SendChallenge(pPacket);
 	return true;
 }
@@ -439,7 +452,7 @@ static SIMPLETHREAD_RETURNVALUE NetworkThread(void* pThreadData)
 			// check for connectionless packet (0xffffffff) first
 			if (LittleLong(*(unsigned int *)packet->data) == CONNECTIONLESS_HEADER)
 			{
-				packet->message.SeekRelative(sizeof(long)*8);	// read the -1
+				packet->message.SeekRelative(sizeof(int)*8);	// read the -1
 				int nPacketType = IsValidConnectionlessPacket(packet, false);
 				if (networkthreading_strictpackets.GetBool() && nPacketType == -1)
 				{
@@ -451,7 +464,7 @@ static SIMPLETHREAD_RETURNVALUE NetworkThread(void* pThreadData)
 					continue;
 
 				packet->message.StartReading( packet->data, packet->size ); // Reset buffer
-				packet->message.SeekRelative(sizeof(long)*8); // Read it again
+				packet->message.SeekRelative(sizeof(int)*8); // Read it again
 				if (net_showudp.GetInt())
 					Msg("UDP <- %s: sz=%i OOB '%c' wire=%i\n", packet->from.ToString(), packet->size, packet->data[4], packet->wiresize);
 

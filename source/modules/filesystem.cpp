@@ -31,7 +31,7 @@ public:
 	void LuaShutdown(GarrysMod::Lua::ILuaInterface* pLua) override;
 	void Think(bool bSimulating) override;
 	const char* Name() override { return "filesystem"; };
-	int Compatibility() override { return LINUX32; };
+	int Compatibility() override { return LINUX32 | LINUX64; };
 	bool SupportsMultipleLuaStates() override { return true; };
 };
 
@@ -63,6 +63,9 @@ enum class FileCacheEntry : unsigned char
 	INVALID = 0, // Does not exist
 	FILE,
 	FOLDER,
+	// It exists but it's empty or invalid?
+	// ToDo: See why exactly I had done it previously with the return value...
+	FOLDER_INVALID,
 };
 
 
@@ -331,13 +334,15 @@ public:
 		CFileWatcher::CheckForChanges();
 #endif
 
-		std::erase_if(m_Watchers, [this](CFileWatcher* pWatcher) {
-			bool bFood = pWatcher->FoodForLumi();
-			if (bFood)
-				UnregisterInternalWatcher(pWatcher);
+		std::vector<CFileWatcher*> pFoodWatchers;
+		for (CFileWatcher* pWatcher : m_Watchers)
+		{
+			if (pWatcher->FoodForLumi())
+				pFoodWatchers.push_back(pWatcher);
+		}
 
-			return bFood;
-		});
+		for (CFileWatcher* pWatcher : pFoodWatchers)
+			UnregisterInternalWatcher(pWatcher);
 	}
 
 	const char* NormalizePath(const char* pszAbsolutePath)
@@ -481,7 +486,7 @@ void CDiskFileTree::RenamePath( const char *pszOldAbsolutePath, const char *pszN
 		return;
 	}
 
-	bool bIsFolder = it->second == FileCacheEntry::FOLDER;
+	bool bIsFolder = it->second == FileCacheEntry::FOLDER || it->second == FileCacheEntry::FOLDER_INVALID;
 	m_FileList[ pszNewAbsolutePath ] = it->second;
 	m_FileList.erase( it );
 
@@ -518,10 +523,6 @@ void CDiskFileTree::Rebuild()
 	if ( !holylib_filesystem_filecache.GetBool() )
 		return;
 
-#if GMOD_X86_64
-	return;
-#endif
-
 	if (Util::GetGModVersionNum() < 260718)
 		return;
 
@@ -530,7 +531,7 @@ void CDiskFileTree::Rebuild()
 	Addon::FileSystem* m_AddonFileSystem = (Addon::FileSystem*)g_pFullFileSystem->Addons();
 	FOR_EACH_LL_(((CBaseFileSystem*)g_pFullFileSystem)->m_SearchPaths, pSearchPath)
 	{
-		if ( V_IsAbsolutePath( pSearchPath->GetPathString() ) && (m_AddonFileSystem->ModPath().empty() || PathStartsWith( pSearchPath->GetPathString(), m_AddonFileSystem->ModPath().c_str() )) )
+		if ( V_IsAbsolutePath( pSearchPath->GetPathString() ) && (m_AddonFileSystem->ModPath().empty() || !PathStartsWith( pSearchPath->GetPathString(), m_AddonFileSystem->ModPath().c_str() )) )
 			BuildTree( pSearchPath->GetPathString() );
 	}
 }
@@ -544,10 +545,22 @@ bool CDiskFileTree::RecursiveTraverse( const char *pszFolderPath, bool bForceSca
 		return true;
 
 	// If we have a entry then we already are tracking this one
-	if ( !bForceScan && m_FileList.find( pszFolderPath ) != m_FileList.end() )
+	if ( !bForceScan )
 	{
-		// Msg("Skipping already scanned folder %s\n", pszFolderPath);
-		return true;
+#if SYSTEM_LINUX
+		char szFolderKey[MAX_PATH];
+		V_strncpy( szFolderKey, pszFolderPath, sizeof( szFolderKey ) );
+		V_strlower( szFolderKey );
+		auto it = m_FileList.find( szFolderKey );
+#else
+		auto it = m_FileList.find( pszFolderPath );
+#endif
+		// We must avoid skipping FOLDER_INVALID since that is never setup?
+		if ( it != m_FileList.end() && it->second == FileCacheEntry::FOLDER )
+		{
+			// Msg("Skipping already scanned folder %s\n", pszFolderPath);
+			return true;
+		}
 	}
 
 	char szSearchPath[MAX_PATH];
@@ -570,27 +583,27 @@ bool CDiskFileTree::RecursiveTraverse( const char *pszFolderPath, bool bForceSca
 		V_snprintf( szFullPath, sizeof( szFullPath ), "%s" CORRECT_PATH_SEPARATOR_S "%s", pszFolderPath, findData.cFileName );
 		NormalizePath( szFullPath );
 
+		// Only the key is lowercase! The disk is case sensitive on Linux so we must scan with the real path
+#if SYSTEM_LINUX // ToDo: Linux is an absolute mess!
+		char szKey[MAX_PATH];
+		V_strncpy( szKey, szFullPath, sizeof( szKey ) );
+		V_strlower( szKey );
+		const char* pszKey = szKey;
+#else
+		const char* pszKey = szFullPath;
+#endif
+
 		const bool bDirectory = ( findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0;
 		if ( bDirectory )
 		{
 			if (bCreateWatchers)
 				g_FileWatcherSystem.CreateWatcher( szFullPath );
 
-			if ( RecursiveTraverse( szFullPath ) )
-			{
-#if SYSTEM_LINUX // ToDo: Linux is an absolute mess!
-				V_strlower( szFullPath );
-#endif
-				m_FileList.emplace( szFullPath, FileCacheEntry::FOLDER);
-			}
+			bool bSetup = RecursiveTraverse( szFullPath );
+			m_FileList.emplace( pszKey, bSetup ? FileCacheEntry::FOLDER : FileCacheEntry::FOLDER_INVALID );
 		}
 		else
-		{
-#if SYSTEM_LINUX // ToDo: Linux is an absolute mess!
-			V_strlower( szFullPath );
-#endif
-			m_FileList.emplace( szFullPath, FileCacheEntry::FILE );
-		}
+			m_FileList.emplace( pszKey, FileCacheEntry::FILE );
 	} while ( func_CFileSystem_Stdio_FS_FindNextFile( g_pFullFileSystem, hFind, &findData ) );
 
 	func_CFileSystem_Stdio_FS_FindClose( g_pFullFileSystem, hFind );
@@ -791,7 +804,7 @@ void hook_CBaseFileSystem_AddSearchPathInternal(CBaseFileSystem* _this, const ch
 		}
 	}*/
 
-	if ( V_IsAbsolutePath( g_pLastCreatedSearchPath->GetPathString() ) && (m_AddonFileSystem->ModPath().empty() || PathStartsWith( g_pLastCreatedSearchPath->GetPathString(), m_AddonFileSystem->ModPath().c_str() )) )
+	if ( V_IsAbsolutePath( g_pLastCreatedSearchPath->GetPathString() ) && (m_AddonFileSystem->ModPath().empty() || !PathStartsWith( g_pLastCreatedSearchPath->GetPathString(), m_AddonFileSystem->ModPath().c_str() )) )
 	{
 		if (V_stricmp(g_pLastCreatedSearchPath->GetPathIDString(), "BASE_PATH") == 0)
 			g_FileWatcherSystem.CreateWatcher( g_pLastCreatedSearchPath->GetPathString() );
@@ -903,6 +916,11 @@ static long hook_CBaseFileSystem_FastFileTime(CBaseFileSystem* _this, const CSea
 static Detouring::Hook detour_CBaseFileSystem_IsDirectory;
 static Symbols::Addon_FileSystem_IsDirectory func_Addon_FileSystem_IsDirectory = nullptr;
 static Symbols::CPackedStore_DirectoryEntryExists func_CPackedStore_DirectoryEntryExists = nullptr;
+#if defined(SYSTEM_LINUX) && !ARCHITECTURE_IS_X86
+static constexpr size_t PACKEDSTORE_OFFSET = 16; // ToDo: Actually fix the class and not rely on this shit!
+#else
+static constexpr size_t PACKEDSTORE_OFFSET = 8;
+#endif
 static bool hook_CBaseFileSystem_IsDirectory(CBaseFileSystem* _this, const char* pFileName, const char* pathID)
 {
 	if (!func_CFileSystem_Stdio_FS_stat || !func_CPackedStore_DirectoryEntryExists || !func_Addon_FileSystem_IsDirectory)
@@ -939,7 +957,7 @@ static bool hook_CBaseFileSystem_IsDirectory(CBaseFileSystem* _this, const char*
 		{
 			// GMod
 			// ASM shows a +8 but I have no idea why
-			if ( func_CPackedStore_DirectoryEntryExists( (void*)((char*)pSearchPath->GetPackedStore() + 8), pFileName ) )
+			if ( func_CPackedStore_DirectoryEntryExists( (void*)((char*)pSearchPath->GetPackedStore() + PACKEDSTORE_OFFSET), pFileName ) )
 				return true;
 		}
 		else
@@ -966,7 +984,7 @@ static bool hook_CBaseFileSystem_IsDirectory(CBaseFileSystem* _this, const char*
 				FileCacheEntry eCacheEntry = g_DiskFileTree.ContainsPath( pTmpFileName );
 
 				// RaphaelIT7: We check == INVALID since FS_stat works on both file and folder so we must allow both!
-				if ( eCacheEntry != FileCacheEntry::FOLDER && eCacheEntry != FileCacheEntry::UNKNOWN )
+				if ( eCacheEntry != FileCacheEntry::FOLDER && eCacheEntry != FileCacheEntry::FOLDER_INVALID && eCacheEntry != FileCacheEntry::UNKNOWN )
 				{
 					// RaphaelIT7: Debugging
 					//if ( FS_stat( pTmpFileName, &buf ) != -1 )
@@ -1747,8 +1765,19 @@ void FileAsyncReadThink(GarrysMod::Lua::ILuaInterface* pLua)
 	}
 }
 
+// ToDo: Maybe backport or load GMods file whitelist/blacklist?
+static void CheckDataPathOnly(GarrysMod::Lua::ILuaInterface* LUA, int iArg, const char* pPath)
+{
+	if (g_pModuleManager.IsUnsafeCodeEnabled())
+		return;
+
+	if (V_IsAbsolutePath(pPath) || V_strstr(pPath, "..") != nullptr)
+		LUA->ArgError(iArg, "absolute paths and \"..\" are only allowed when unsafe code is enabled");
+}
+
 LUA_FUNCTION_STATIC(filesystem_CreateDir)
 {
+	CheckDataPathOnly(LUA, 1, LUA->CheckString(1));
 	g_pFullFileSystem->CreateDirHierarchy(LUA->CheckString(1), 
 		g_pModuleManager.IsUnsafeCodeEnabled() ? LUA->CheckStringOpt(2, "DATA") : "DATA" // Force "DATA" path if unsafe is disabled
 	);
@@ -1758,6 +1787,7 @@ LUA_FUNCTION_STATIC(filesystem_CreateDir)
 
 LUA_FUNCTION_STATIC(filesystem_Delete)
 {
+	CheckDataPathOnly(LUA, 1, LUA->CheckString(1));
 	g_pFullFileSystem->RemoveFile(LUA->CheckString(1),
 		g_pModuleManager.IsUnsafeCodeEnabled() ? LUA->CheckStringOpt(2, "DATA") : "DATA" // Force "DATA" path if unsafe is disabled
 	);
@@ -1772,7 +1802,8 @@ LUA_FUNCTION_STATIC(filesystem_Exists)
 	return 1;
 }
 
-std::string extractDirectoryPath(const std::string& filepath) {
+std::string extractDirectoryPath(const std::string& filepath)
+{
 	size_t lastSlashPos = filepath.find_last_of('/');
 	if (lastSlashPos != std::string::npos)
 		return filepath.substr(0, lastSlashPos + 1);
@@ -1811,11 +1842,10 @@ LUA_FUNCTION_STATIC(filesystem_Find)
 	const char *pFilename = g_pFullFileSystem->FindFirstEx(filepath, gamePath, &findHandle);
 	while (pFilename)
 	{
-		if (g_pFullFileSystem->IsDirectory((strDirectoryPath + pFilename).c_str(), gamePath)) {
+		if (g_pFullFileSystem->FindIsDirectory(findHandle))
 			folders.push_back(pFilename);
-		} else {
+		else
 			files.push_back(pFilename);
-		}
 
 		pFilename = g_pFullFileSystem->FindNext(findHandle);
 	}
@@ -1904,6 +1934,9 @@ LUA_FUNCTION_STATIC(filesystem_Rename)
 
 	if (!g_pModuleManager.IsUnsafeCodeEnabled())
 		gamePath = "DATA"; // Force "DATA" path if unsafe is disabled
+
+	CheckDataPathOnly(LUA, 1, original);
+	CheckDataPathOnly(LUA, 2, newname);
 
 	LUA->PushBool(g_pFullFileSystem->RenameFile(original, newname, gamePath));
 
@@ -2131,7 +2164,11 @@ LUA_FUNCTION_STATIC(addonsystem_Subscribe)
 	const char* pszWSID = LUA->CheckString(1);
 	uint64_t wsid = strtoull(pszWSID, nullptr, 0);
 
-	SteamUGC()->SubscribeItem(wsid);
+	ISteamUGC* pSteamUGC = SteamUGC();
+	if (!pSteamUGC)
+		LUA->ThrowError("Failed to get SteamUGC!");
+
+	pSteamUGC->SubscribeItem(wsid);
 	GetAddonFilesystem()->AddUnloadedSubscription(wsid);
 
 	if (Util::server)
