@@ -210,7 +210,7 @@ LUA_FUNCTION_STATIC(steamworks_ForceAuthenticate)
 	if (pServerPluginHandler) // just to be sure
 		pServerPluginHandler->NetworkIDValidated(pClient->GetClientName(), pClient->GetNetworkIDString());
 	
-	Util::servergameclients->NetworkIDValidated(pClient->GetClientName(), pClient->GetNetworkIDString());
+	Util::servergameclients->NetworkIDValidated(pClient->GetClientName(), pClient->GetNetworkIDString(), 0);
 
 	// Verify: Do we need to forcefully change the signonstate?
 	pClient->SetFullyAuthenticated();
